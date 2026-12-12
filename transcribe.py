@@ -117,7 +117,7 @@ def ensure_models(status):
 def load_audio(path):
     import imageio_ffmpeg, numpy as np
     # shortcut: whole file held in RAM (~230 MB per hour of audio); stream it if 3h+ recordings become common
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-protocol_whitelist", "file", "-i", str(path), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     p = subprocess.run(cmd, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if p.returncode != 0 or not p.stdout:
         raise RuntimeError(f"Could not read audio from {Path(path).name}: {p.stderr.decode(errors='ignore')[-300:]}")
