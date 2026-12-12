@@ -1,0 +1,21 @@
+# class recordings and transcripts stay private
+*.aac
+*.m4a
+*.mp3
+*.wav
+*.ogg
+*.opus
+*.flac
+*.wma
+*.amr
+*.3gp
+*.mp4
+*.mkv
+*.webm
+*.srt
+# originals of the prompts now kept in prompts/, plus scratch notes
+claude prompt.txt
+prompt gemini.txt
+terminal script.txt
+__pycache__/
+.venv/
