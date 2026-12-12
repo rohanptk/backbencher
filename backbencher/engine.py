@@ -97,6 +97,11 @@ def _selftest_engine():
     assert len(safe_name("x" * 300)) == 80
     assert unclear_ratio([(0, 10, "a"), (10, 20, "")]) == 0.5 and unclear_ratio([]) == 0
     assert eta_seconds(600, 4.0) == 150
+    long = merge_segments([(0, 40 * SR)])  # VAD can overshoot its 15 s cap; Whisper drops audio past 30 s
+    assert all(e - s <= 15 * SR for s, e, _ in long) and long[0][0] == 0 and long[-1][1] == 40 * SR
+    assert merge_segments([(0, SR), (2 * SR, 3 * SR)]) == [[0, 3 * SR, [(0, SR), (2 * SR, 3 * SR)]]]
+    assert len(merge_segments([(0, SR), (5 * SR, 6 * SR)])) == 2  # a 4 s pause starts a new chunk
+    assert merge_segments([(5, 5)]) == []
     a16 = np.array([0, 16384, -32768], dtype=np.int16)
     assert np.allclose(to_float(a16), [0, 0.5, -1])
     with tempfile.TemporaryDirectory() as d:
@@ -311,6 +316,25 @@ def _perf_cores():
         return None
 
 
+def merge_segments(segs, max_len=15 * SR, gap=1.5 * SR):
+    """Split speech longer than max_len (the VAD overshoots its cap and Whisper drops audio past 30 s),
+    then glue neighbours into <= max_len chunks: Whisper does better with context than with fragments."""
+    pieces = []
+    for s, e in segs:
+        if e <= s:
+            continue
+        n = -(-(e - s) // max_len)  # ceil
+        step = -(-(e - s) // n)
+        pieces += [(p, min(p + step, e)) for p in range(s, e, step)]
+    chunks = []
+    for s, e in pieces:
+        if chunks and e - chunks[-1][0] <= max_len and s - chunks[-1][1] < gap:
+            chunks[-1][1] = e; chunks[-1][2].append((s, e))
+        else:
+            chunks.append([s, e, [(s, e)]])
+    return chunks
+
+
 def to_float(a16):
     import numpy as np
     return a16.astype(np.float32) / 32768
@@ -352,14 +376,7 @@ class Transcriber:
             for j in range(0, len(block), 512):
                 vad.accept_waveform(block[j:j + 512]); pull()
         vad.flush(); pull()
-        # glue neighbouring speech into <=15 s chunks: Whisper does better with context than with fragments
-        chunks = []
-        for s, e in segs:
-            if chunks and e - chunks[-1][0] <= 15 * SR and s - chunks[-1][1] < 1.5 * SR:
-                chunks[-1][1] = e; chunks[-1][2].append((s, e))
-            else:
-                chunks.append([s, e, [(s, e)]])
-        return chunks
+        return merge_segments(segs)
 
     def decode(self, a, s, e):
         st = self.rec.create_stream()
