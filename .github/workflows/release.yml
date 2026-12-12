@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [v2]  # temporary: build the branch before merge (workflow_dispatch only works from main)
 
 permissions:
   contents: write  # attach zips to the GitHub Release on tag pushes
