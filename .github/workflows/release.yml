@@ -44,10 +44,12 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             pwsh -c "Compress-Archive -Path dist/Backbencher -DestinationPath Backbencher-${{ matrix.name }}.zip"
             cp -r "$MODELS" dist/Backbencher/models
+            cp MODEL-LICENSES.txt dist/Backbencher/models/
             pwsh -c "Compress-Archive -Path dist/Backbencher -DestinationPath Backbencher-${{ matrix.name }}-offline.zip"
           else
             ditto -c -k --keepParent dist/Backbencher.app Backbencher-${{ matrix.name }}.zip
             cp -R "$MODELS" dist/Backbencher.app/Contents/Resources/models
+            cp MODEL-LICENSES.txt dist/Backbencher.app/Contents/Resources/models/
             codesign --force --deep -s - dist/Backbencher.app  # adding files broke the ad-hoc signature
             ditto -c -k --keepParent dist/Backbencher.app Backbencher-${{ matrix.name }}-offline.zip
           fi
