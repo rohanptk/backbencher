@@ -19,3 +19,4 @@ prompt gemini.txt
 terminal script.txt
 __pycache__/
 .venv/
+.superpowers/
