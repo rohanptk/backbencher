@@ -135,6 +135,15 @@ def _selftest_engine():
         os.utime(t / "old.txt", (1, 1))
         assert [p.name for p in last_transcripts(t)] == ["new.txt", "old.txt"]
 
+        w = d / "w"; w.mkdir()
+        segs = [(0.0, 2.0, "aaj hum pricing"), (2.5, 4.0, "")]
+        prompt = write_outputs(segs, w / "2026-12-02 Lecture", {"srt": True, "txt": True, "prompt_md": True, "prompt_txt": False},
+                               "Notes please [PASTE YOUR RAW CLASS TRANSCRIPT HERE]")
+        assert sorted(p.name for p in w.iterdir()) == ["2026-12-02 Lecture - notes prompt.md", "2026-12-02 Lecture.srt", "2026-12-02 Lecture.txt"]
+        assert "aaj hum pricing" in (w / "2026-12-02 Lecture - notes prompt.md").read_text(encoding="utf-8")
+        assert prompt.startswith("Notes please aaj hum pricing")
+        assert write_outputs(segs, w / "x", {"srt": False, "txt": True, "prompt_md": False, "prompt_txt": False}, None) is None
+
         payload, ranges = os.urandom(3 << 20), []
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -256,6 +265,23 @@ def resolve_out_dir(root, cohort, term, course):
     d = Path(root) / safe_name(cohort) / safe_name(term) / safe_name(course)
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def write_outputs(segs, base, opts, prompt_text):
+    """Write the ticked files next to `base` (a path without extension). Returns the notes prompt, or None."""
+    base = Path(base)
+    txt = build_txt(segs)
+    if opts.get("srt"):
+        base.with_name(base.name + ".srt").write_text(build_srt(segs), encoding="utf-8")
+    if opts.get("txt"):
+        base.with_name(base.name + ".txt").write_text(txt, encoding="utf-8")
+    if prompt_text is None:
+        return None
+    full = build_prompt(prompt_text, txt)
+    for key, ext in (("prompt_md", ".md"), ("prompt_txt", ".txt")):
+        if opts.get(key):
+            base.with_name(f"{base.name} - notes prompt{ext}").write_text(full, encoding="utf-8")
+    return full
 
 
 def last_transcripts(out_root, limit=15):
