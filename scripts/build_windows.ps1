@@ -3,7 +3,9 @@ $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot)
 
 uv sync --group dev
-uv run pyinstaller backbencher.spec --noconfirm
+# work files go to TEMP: build\backbencher\Backbencher.exe is a half-built copy that cannot run
+uv run pyinstaller backbencher.spec --noconfirm --workpath "$env:TEMP\backbencher-build"
+if (Test-Path build) { Remove-Item build -Recurse -Force }
 
 # windowed exe: Start-Process -Wait, and read its output from the log file
 Start-Process dist\Backbencher\Backbencher.exe -ArgumentList "--selftest", "--log-out", "st.txt" -Wait
