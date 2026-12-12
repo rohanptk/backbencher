@@ -1,0 +1,63 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write  # attach zips to the GitHub Release on tag pushes
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows }
+          - { os: macos-14, name: mac-AppleSilicon }
+          - { os: macos-15-intel, name: mac-Intel }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --group dev --python 3.12
+      - run: uv run pyinstaller backbencher.spec --noconfirm
+
+      - name: Smoke test the frozen app
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then EXE=dist/Backbencher/Backbencher.exe; else EXE=dist/Backbencher.app/Contents/MacOS/Backbencher; fi
+          "$EXE" --selftest --log-out st.txt || true
+          cat st.txt; grep -q "selftest ok" st.txt
+          curl -sfL -o sample.mp3 https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex/resolve/main/audios/common_voice_hi_41666099.mp3
+          "$EXE" --transcribe sample.mp3 --out smoke --log-out tr.txt || true
+          cat tr.txt; echo "--- transcript:"; cat smoke/sample.txt; test -s smoke/sample.txt
+
+      - name: Zip portable folders (lite and offline)
+        run: |
+          MODELS=$(uv run python -c "from backbencher import engine as E; print(E.find_models(E.DATA, E.DATA))")
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -c "Compress-Archive -Path dist/Backbencher -DestinationPath Backbencher-${{ matrix.name }}.zip"
+            cp -r "$MODELS" dist/Backbencher/models
+            pwsh -c "Compress-Archive -Path dist/Backbencher -DestinationPath Backbencher-${{ matrix.name }}-offline.zip"
+          else
+            ditto -c -k --keepParent dist/Backbencher.app Backbencher-${{ matrix.name }}.zip
+            cp -R "$MODELS" dist/Backbencher.app/Contents/Resources/models
+            codesign --force --deep -s - dist/Backbencher.app  # adding files broke the ad-hoc signature
+            ditto -c -k --keepParent dist/Backbencher.app Backbencher-${{ matrix.name }}-offline.zip
+          fi
+          ls -la Backbencher-*.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Backbencher-${{ matrix.name }}
+          path: Backbencher-*.zip
+          compression-level: 0
+
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          files: Backbencher-*.zip

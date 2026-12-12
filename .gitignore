@@ -20,3 +20,11 @@ terminal script.txt
 __pycache__/
 .venv/
 .superpowers/
+# build outputs
+build/
+dist/
+Backbencher-*.zip
+build.log
+st.txt
+tr.txt
+smoke/

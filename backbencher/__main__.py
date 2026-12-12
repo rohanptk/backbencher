@@ -1,4 +1,4 @@
-import argparse, sys, time
+import argparse, os, sys, time
 from pathlib import Path
 
 
@@ -7,7 +7,12 @@ def main(argv=None):
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--transcribe", metavar="FILE")
     ap.add_argument("--out", metavar="DIR")
+    ap.add_argument("--log-out", metavar="PATH", help="write output here (a windowed build has no console)")
     args = ap.parse_args(argv)
+    if args.log_out:
+        sys.stdout = sys.stderr = open(args.log_out, "w", encoding="utf-8", buffering=1)
+    elif sys.stdout is None:  # windowed build started without --log-out
+        sys.stdout = sys.stderr = open(os.devnull, "w")
     if args.selftest:
         from . import engine, system
         system.selftest()

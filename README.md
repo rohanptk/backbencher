@@ -2,32 +2,52 @@
 
 Offline Hinglish lecture transcriber, for everyone who was not taking notes.
 
-Turns class recordings into text on your own laptop. Nothing is uploaded.
-Hindi is written in Roman letters ("aaj hum pricing discuss karenge"), and English stays English.
+Drop in a class recording and get the transcript as text, with timestamps, plus a notes prompt ready to paste into Claude or Gemini. It all runs on your own laptop, so nothing is uploaded. Hindi comes out in Roman letters ("aaj hum pricing discuss karenge") and English stays English.
 
-## Start it
-- **Windows:** double-click `Transcribe (Windows).bat`
-- **Mac:** double-click `Transcribe (Mac).command`. If macOS blocks it, right-click it, choose Open, then Open again. If it still won't run, open Terminal and run `bash ` followed by the file dragged into the window.
+## Get it
+Download the zip for your laptop and unzip it anywhere. Nothing is installed.
 
-The first launch installs what it needs (a few minutes). The first transcription downloads the speech model once (about 1 GB). After that, everything works offline.
+| Your laptop | Zip |
+|---|---|
+| Windows 10 or 11 | `Backbencher-Windows.zip` |
+| Mac with M1/M2/M3/M4 | `Backbencher-mac-AppleSilicon.zip` |
+| Older Intel Mac | `Backbencher-mac-Intel.zip` |
+
+Each zip also comes as an **-offline** version (about 1.1 GB) with the speech model inside. Use that one if your internet is slow. The normal zip downloads the model (1 GB) once, on first run.
+
+**Windows:** open the folder and double-click `Backbencher.exe`. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. This appears because the app isn't signed with a paid certificate.
+
+**Mac:** right-click `Backbencher.app`, choose **Open**, then **Open** again. You only need to do this the first time. If macOS says the app "is damaged", open Terminal in the folder and run:
+```
+xattr -dr com.apple.quarantine Backbencher.app
+```
 
 ## Use it
-1. On first run, enter your **cohort** and pick a **Transcripts folder**. You're only asked once.
-2. Pick or type the **Term** and **Course**. New ones are remembered for next time.
-3. **Add audio** (aac, m4a, mp3, wav, mp4 and more), tick what you want saved, then click **Transcribe**.
+1. **First run:** enter your cohort and pick a Transcripts folder. If the model isn't included, download it.
+2. **Each class:** pick or type the term and course, then drop the recording onto the window. You can also click Browse, or drop a whole folder.
+3. Click **Transcribe**. Keep the laptop plugged in. A 75-minute class takes about 15 to 20 minutes on a normal laptop, and you can watch the text appear as it goes.
+4. When it's done, the notes prompt is already copied. Click **Open Claude** or **Open Gemini** and paste. The **Recent** tab keeps your last 15 transcripts a click away.
 
-Files land in `Transcripts/<Cohort>/<Term>/<Course>/<date> <recording name>`:
+Files are saved as `Transcripts/<Cohort>/<Term>/<Course>/<date> <title>`:
 - `.srt`: transcript with timestamps
-- `.txt`: plain transcript in paragraphs
-- `- notes prompt.md`: your chosen notes prompt plus the transcript. Upload it to Claude or Gemini to get notes. It can also be copied to the clipboard.
-
-Prompts come from the `prompts` folder. Drop in your own `.txt` prompt and it shows up in the list. If a prompt contains `[PASTE YOUR RAW CLASS TRANSCRIPT HERE]`, the transcript goes there. Otherwise it is added at the end.
-
-## How long it takes
-About 4 to 5 times faster than the recording on a normal laptop CPU. A 75-minute class takes about 15 to 20 minutes. Keep the laptop plugged in.
+- `.txt`: transcript in paragraphs
+- `- notes prompt.md`: your notes prompt with the transcript inside, ready to upload
 
 Parts the model can't make out, such as crosstalk or a far-away voice with no mic, show as `[inaudible]` in the `.srt` and are skipped in the `.txt`.
 
-Settings and the model are stored in `%APPDATA%\Backbencher` (Windows) or `~/Library/Application Support/Backbencher` (Mac). Delete that folder to start over.
+**Your own prompts:** Settings, then **Open prompts folder**, and drop in a `.txt`. If it contains `[PASTE YOUR RAW CLASS TRANSCRIPT HERE]`, the transcript goes there. Otherwise it's added at the end.
 
-Model: [Oriserve Whisper-Hindi2Hinglish-Apex](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) (Apache 2.0), run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
+**Something went wrong?** Settings, then **Open log**. Send that file to whoever shared the app with you.
+
+Settings, the downloaded model and the log are stored in `%APPDATA%\Backbencher` (Windows) or `~/Library/Application Support/Backbencher` (Mac).
+
+## For developers
+```
+uv run -m backbencher                  # the app
+uv run -m backbencher --selftest       # tests
+uv run -m backbencher --transcribe lecture.m4a --out out/   # headless
+powershell scripts/build_windows.ps1   # portable Windows zips
+```
+Mac builds and both zips come from `.github/workflows/release.yml`. Run it from the Actions tab, or push a `v*` tag.
+
+Model: [Oriserve Whisper-Hindi2Hinglish-Apex](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) (Apache 2.0), as a [sherpa-onnx int8 export](https://huggingface.co/daxpatel235/sherpa-onnx-whisper-hindi2hinglish-apex-int8), with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
