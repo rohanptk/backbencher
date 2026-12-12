@@ -48,7 +48,11 @@ def mru(items, value):
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self):
         super().__init__()
-        self.TkdndVersion = TkinterDnD._require(self)
+        try:
+            self.TkdndVersion = TkinterDnD._require(self)
+        except Exception:  # drag and drop is a nicety: Browse still works without it
+            traceback.print_exc()
+            self.TkdndVersion = None
         self.title("Backbencher")
         self.geometry("860x680")
         self.minsize(700, 540)
@@ -76,7 +80,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         try:
             while True:
                 fn, args = self.events.get_nowait()
-                fn(*args)
+                try:
+                    fn(*args)
+                except Exception:  # e.g. an update for a row the user already removed; must not stop the loop
+                    traceback.print_exc()
         except queue.Empty:
             pass
         self.after(120, self.poll)
@@ -411,8 +418,9 @@ class Main(ctk.CTkFrame):
         for label, url in (("Open Gemini", "https://gemini.google.com/app"), ("Open Claude", "https://claude.ai/new")):
             ctk.CTkButton(self.next_bar, text=label, width=110, height=28, command=lambda u=url: webbrowser.open(u)).pack(side="right", padx=6)
 
-        app.drop_target_register(DND_FILES)
-        app.dnd_bind("<<Drop>>", lambda e: self.add(app.tk.splitlist(e.data)))
+        if app.TkdndVersion:
+            app.drop_target_register(DND_FILES)
+            app.dnd_bind("<<Drop>>", lambda e: self.add(app.tk.splitlist(e.data)))
         self.render_opts()
         self.refresh()
 
@@ -502,7 +510,7 @@ class Main(ctk.CTkFrame):
         jobs = [r for r in self.rows if r.state == "ready"]
         for r in jobs:
             r.set_waiting()
-        names = {r: r.out_name() for r in jobs}  # read Tk entries here, not from the worker thread
+        names = {r: E.fit_name(out_dir, r.out_name()).name for r in jobs}  # read Tk entries here, not from the worker thread
         self.app.busy = True
         self.go.configure(text="Transcribing…", state="disabled")
         self.opts_open = False
@@ -535,12 +543,12 @@ class Main(ctk.CTkFrame):
                     ui(self.app.title, f"{(done + frac * r.duration) / total:.0%} · Backbencher")
                 try:
                     segs = tr.run(r.path, prog, cancel=r.cancel, on_text=lambda t, r=r: ui(r.add_preview, t))
-                    base = out_dir / names[r]
-                    prompt = E.write_outputs(segs, base, opts, prompt_text)
+                    prompt, where = E.save_outputs(segs, out_dir / names[r], opts, prompt_text, E.DATA / "Unsaved")
+                    base = where / names[r]
                     wall = time.time() - t0
                     if r.duration > 60:
                         self.app.cfg["speed"] = round(r.duration / wall, 2)
-                    ui(self.one_done, r, segs, base, prompt, opts, course)
+                    ui(self.one_done, r, segs, base, prompt, opts, course, where != out_dir)
                 except E.Cancelled:
                     ui(r.set_cancelled)
                 except Exception as ex:
@@ -549,8 +557,10 @@ class Main(ctk.CTkFrame):
                 done += r.duration
         ui(self.finished)
 
-    def one_done(self, r, segs, base, prompt, opts, course):
+    def one_done(self, r, segs, base, prompt, opts, course, moved=False):
         r.set_done(segs, base, prompt)
+        if moved:
+            r.set_status(r.status.cget("text") + f"\nCouldn't save in your Transcripts folder (is the drive still connected?), so it's in {base.parent}", TOK["margin"])
         if prompt and opts["clipboard"]:
             self.app.clipboard_clear(); self.app.clipboard_append(prompt)
             self.next_msg.configure(text="Notes prompt copied. Paste it into Claude or Gemini.")
@@ -675,3 +685,18 @@ def run():
     except Exception:
         traceback.print_exc()
         messagebox.showerror("Backbencher couldn't start", f"Details are in {LOG}")
+
+
+def smoke():
+    """Build the real window, check a failing UI update can't stall later ones, close. Used by CI."""
+    seed_prompts()
+    ctk.set_default_color_theme(str(THEME))
+    app = App()
+    ran = []
+    app.ui(lambda: 1 / 0)  # e.g. a probe result arriving for a row the user already removed
+    app.ui(lambda: ran.append(True))
+    deadline = time.time() + 5
+    while not ran and time.time() < deadline:
+        app.update(); time.sleep(0.05)
+    app.destroy()
+    assert ran, "UI updates stopped after one failed"

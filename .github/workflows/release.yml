@@ -36,6 +36,8 @@ jobs:
           curl -sfL -o sample.mp3 https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex/resolve/main/audios/common_voice_hi_41666099.mp3
           "$EXE" --transcribe sample.mp3 --out smoke --log-out tr.txt || true
           cat tr.txt; echo "--- transcript:"; cat smoke/sample.txt; test -s smoke/sample.txt
+          "$EXE" --ui-smoke --log-out ui.txt || true  # the window itself: theme, prompts, drag and drop
+          cat ui.txt; grep -q "ui ok" ui.txt
 
       - name: Zip portable folders (lite and offline)
         run: |
@@ -57,6 +59,7 @@ jobs:
           name: Backbencher-${{ matrix.name }}
           path: Backbencher-*.zip
           compression-level: 0
+          retention-days: 5  # private-repo artifact storage is small; releases keep the zips
 
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5

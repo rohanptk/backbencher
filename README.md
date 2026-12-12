@@ -13,19 +13,19 @@ Download the zip for your laptop and unzip it anywhere. Nothing is installed.
 | Mac with M1/M2/M3/M4 | `Backbencher-mac-AppleSilicon.zip` |
 | Older Intel Mac | `Backbencher-mac-Intel.zip` |
 
-Each zip also comes as an **-offline** version (about 1.1 GB) with the speech model inside. Use that one if your internet is slow. The normal zip downloads the model (1 GB) once, on first run.
+Each zip also comes as an **-offline** version (about 650 MB) with the speech model inside. Use that one if your internet is slow. The normal zip downloads the model (1 GB) once, on first run.
 
-**Windows:** open the folder and double-click `Backbencher.exe`. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. This appears because the app isn't signed with a paid certificate.
+**Windows:** right-click the zip and choose **Extract All** first. Running it from inside the zip doesn't work. Then open the folder and double-click `Backbencher.exe`. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. This appears because the app isn't signed with a paid certificate.
 
-**Mac:** right-click `Backbencher.app`, choose **Open**, then **Open** again. You only need to do this the first time. If macOS says the app "is damaged", open Terminal in the folder and run:
+**Mac:** double-click the zip to unzip it and move `Backbencher.app` to Applications, then double-click it. macOS will say it "could not verify" the app, because the app isn't signed by a paid Apple developer account. Click **Done**, open **System Settings**, go to **Privacy & Security**, scroll down and click **Open Anyway**, then **Open**. You only do this once. On macOS 14 or older, right-click the app and choose **Open** instead. If macOS ever says the app "is damaged", open Terminal and run:
 ```
-xattr -dr com.apple.quarantine Backbencher.app
+xattr -dr com.apple.quarantine /Applications/Backbencher.app
 ```
 
 ## Use it
 1. **First run:** enter your cohort and pick a Transcripts folder. If the model isn't included, download it.
 2. **Each class:** pick or type the term and course, then drop the recording onto the window. You can also click Browse, or drop a whole folder.
-3. Click **Transcribe**. Keep the laptop plugged in. A 75-minute class takes about 15 to 20 minutes on a normal laptop, and you can watch the text appear as it goes.
+3. Click **Transcribe**. Keep the laptop plugged in with the lid open. A 75-minute class takes about 15 to 20 minutes on a normal laptop, and you can watch the text appear as it goes.
 4. When it's done, the notes prompt is already copied. Click **Open Claude** or **Open Gemini** and paste. The **Recent** tab keeps your last 15 transcripts a click away.
 
 Files are saved as `Transcripts/<Cohort>/<Term>/<Course>/<date> <title>`:

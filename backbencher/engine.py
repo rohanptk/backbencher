@@ -1,5 +1,5 @@
 """Offline Hinglish lecture transcriber: audio in, romanized .srt/.txt + ready-to-paste notes prompt out."""
-import hashlib, json, os, re, subprocess, sys, time, urllib.request
+import hashlib, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 APP = "Backbencher"
@@ -126,6 +126,11 @@ def _selftest_engine():
         tone = d / "tone.wav"
         subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=d=2", str(tone)], check=True)
         assert 1.9 < probe_duration(tone) < 2.1
+        notes = d / "notes.txt"; notes.write_text("lecture notes\n" * 50)
+        assert probe_duration(notes) is None  # ffmpeg's tty demuxer happily "plays" text files
+        silent = d / "screen.mp4"
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "color=d=2:s=64x64", str(silent)], check=True)
+        assert probe_duration(silent) is None  # video with no sound track
 
         try:
             resolve_out_dir(str(d / "missing"), "C", "T", "X")
@@ -149,7 +154,7 @@ def _selftest_engine():
         assert prompt.startswith("Notes please aaj hum pricing")
         assert write_outputs(segs, w / "x", {"srt": False, "txt": True, "prompt_md": False, "prompt_txt": False}, None) is None
 
-        payload, ranges = os.urandom(3 << 20), []
+        payload, ranges, mode = os.urandom(3 << 20), [], {}
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
@@ -157,18 +162,37 @@ def _selftest_engine():
                 start = int(r.split("=")[1].rstrip("-")) if r else 0
                 if r:
                     ranges.append(r)
+                if start >= len(payload):
+                    self.send_response(416); self.send_header("Content-Length", "0"); self.end_headers()
+                    return
                 body = payload[start:]
                 self.send_response(206 if r else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                if mode.pop("cut", False):  # server hangs up half way, without an error
+                    self.wfile.write(body[:len(body) // 2])
+                    return
                 self.wfile.write(body)
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         dst = d / "m.bin"
         dst.with_suffix(".part").write_bytes(payload[:1 << 20])
         _download(f"http://127.0.0.1:{srv.server_port}/m.bin", dst, hashlib.sha256(payload).hexdigest(), lambda m: None)
-        srv.shutdown()
         assert dst.read_bytes() == payload and ranges == ["bytes=1048576-"]
+        url, digest = f"http://127.0.0.1:{srv.server_port}/m.bin", hashlib.sha256(payload).hexdigest()
+        mode["cut"] = True; ranges.clear()
+        _download(url, d / "m2.bin", digest, lambda m: None, backoff=0)
+        assert (d / "m2.bin").read_bytes() == payload and len(ranges) == 1  # resumed, partial file kept
+        (d / "m3.part").write_bytes(payload)  # app closed during the checksum: .part is already complete
+        _download(url, d / "m3.bin", digest, lambda m: None, backoff=0)
+        assert (d / "m3.bin").read_bytes() == payload
+        srv.shutdown()
+
+        # a save that fails after a 20-min transcription must land somewhere, not be thrown away
+        fb = d / "fallback"
+        prompt, where = save_outputs(segs, d / "unplugged" / "2026-12-02 Lecture", {"txt": True}, None, fb)
+        assert where == fb and (fb / "2026-12-02 Lecture.txt").read_text(encoding="utf-8").startswith("aaj hum pricing")
+        assert len(str(fit_name(Path("C:/" + "x" * 200), "y" * 80))) <= 230
 
 
 # ---------- models ----------
@@ -199,14 +223,20 @@ class Cancelled(Exception):
     pass
 
 
-def _download(url, dst, digest, status, cancel=None):
+def _download(url, dst, digest, status, cancel=None, backoff=2):
     """Download to dst.part, resuming a partial file; verify sha256; 3 retries with backoff."""
     tmp = dst.with_suffix(".part")
     for attempt in range(4):
         try:
             have = tmp.stat().st_size if tmp.exists() else 0
             req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            try:
+                r = urllib.request.urlopen(req, timeout=30)
+            except urllib.error.HTTPError as ex:
+                if ex.code == 416 and have:  # .part already complete (app closed during the checksum)
+                    break
+                raise
+            with r:
                 if have and r.status != 206:  # server ignored Range: start over
                     have = 0
                 total = have + int(r.headers.get("Content-Length", 0))
@@ -218,11 +248,19 @@ def _download(url, dst, digest, status, cancel=None):
                         f.write(b); done += len(b)
                         speed = (done - have) / max(time.time() - t0, 1e-3) / 1e6
                         status(f"Downloading speech model: {done >> 20} / {total >> 20} MB ({speed:.1f} MB/s)")
+                if done < total:  # server hung up early without an error: retry and resume
+                    raise ConnectionError("short read")
             break
-        except (OSError, urllib.error.URLError) as ex:
+        except urllib.error.HTTPError as ex:
+            if attempt == 3:
+                raise RuntimeError(f"Couldn't download the speech model (the server answered {ex.code}). Try again later.") from ex
+            time.sleep(backoff * 2 ** attempt)
+        except OSError as ex:
+            if getattr(ex, "errno", None) == 28:  # ENOSPC
+                raise RuntimeError("Not enough disk space for the speech model. Free up 2 GB and try again.") from ex
             if attempt == 3:
                 raise RuntimeError("No internet connection. Connect once to download the speech model (1 GB).") from ex
-            time.sleep(2 ** (attempt + 1))
+            time.sleep(backoff * 2 ** attempt)
     status("Checking the download...")
     if sha256(tmp) != digest:
         tmp.unlink()
@@ -260,8 +298,12 @@ def _ffmpeg(args, **kw):
 
 
 def probe_duration(path):
-    m = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", _ffmpeg(["-i", str(path)]).stderr.decode(errors="ignore"))
-    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+    """Seconds of audio, or None if ffmpeg finds no sound track (text files, silent screen recordings)."""
+    err = _ffmpeg(["-i", str(path)]).stderr.decode(errors="ignore")
+    m = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", err)
+    if not m or not re.search(r"Stream #\S+.*: Audio:", err):
+        return None
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
 
 
 def resolve_out_dir(root, cohort, term, course):
@@ -287,6 +329,22 @@ def write_outputs(segs, base, opts, prompt_text):
         if opts.get(key):
             base.with_name(f"{base.name} - notes prompt{ext}").write_text(full, encoding="utf-8")
     return full
+
+
+def fit_name(out_dir, name, limit=240):
+    """out_dir/name, with name shortened so the longest file we write stays under Windows' 260-char limit."""
+    room = limit - len(str(out_dir)) - 1 - len(" - notes prompt.md")
+    return Path(out_dir) / (name[:max(20, room)].rstrip(" .") or "Untitled")
+
+
+def save_outputs(segs, base, opts, prompt_text, fallback):
+    """write_outputs, falling back to `fallback` (e.g. USB drive unplugged mid-queue). Returns (prompt, folder used)."""
+    try:
+        return write_outputs(segs, base, opts, prompt_text), Path(base).parent
+    except OSError as ex:
+        print(f"Saving to {Path(base).parent} failed ({ex}); saving to {fallback}", file=sys.stderr)
+        Path(fallback).mkdir(parents=True, exist_ok=True)
+        return write_outputs(segs, Path(fallback) / Path(base).name, opts, prompt_text), Path(fallback)
 
 
 def last_transcripts(out_root, limit=15):

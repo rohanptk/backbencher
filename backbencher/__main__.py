@@ -8,6 +8,7 @@ def main(argv=None):
     ap.add_argument("--transcribe", metavar="FILE")
     ap.add_argument("--out", metavar="DIR")
     ap.add_argument("--log-out", metavar="PATH", help="write output here (a windowed build has no console)")
+    ap.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.log_out:
         sys.stdout = sys.stderr = open(args.log_out, "w", encoding="utf-8", buffering=1)
@@ -34,6 +35,10 @@ def main(argv=None):
         print(f"done {audio / max(dt, 1e-6):.1f}x realtime, {len(txt.split())} words")
         return 0
     from . import app  # lazy: headless modes must work without Tk
+    if args.ui_smoke:
+        app.smoke()
+        print("ui ok")
+        return 0
     app.run()
     return 0
 
