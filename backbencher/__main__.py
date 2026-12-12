@@ -9,7 +9,8 @@ def main(argv=None):
     ap.add_argument("--out", metavar="DIR")
     args = ap.parse_args(argv)
     if args.selftest:
-        from . import engine
+        from . import engine, system
+        system.selftest()
         engine.selftest()
         return 0
     if args.transcribe:
