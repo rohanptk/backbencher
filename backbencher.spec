@@ -16,4 +16,4 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Backbencher", console
 coll = COLLECT(exe, a.binaries, a.datas, name="Backbencher", upx=False)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name="Backbencher.app", bundle_identifier="in.backbencher.app",
-                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "2.0.0"})
+                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "1.2.0"})
