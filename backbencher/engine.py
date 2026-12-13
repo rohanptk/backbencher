@@ -1,5 +1,5 @@
 """Offline Hinglish lecture transcriber: audio in, romanized .srt/.txt + ready-to-paste notes prompt out."""
-import hashlib, json, os, re, subprocess, sys, time, urllib.error, urllib.request
+import hashlib, http.client, json, os, re, socket, ssl, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 APP = "Backbencher"
@@ -94,6 +94,17 @@ def _selftest_engine():
     import http.server, tempfile, threading, numpy as np
     assert pick_threads(16, None) == 8 and pick_threads(4, None) == 2
     assert pick_threads(20, 6) == 6 and pick_threads(1, None) == 2
+    tried = []
+    def attempt(addr):
+        tried.append(addr)
+        if addr != "good":
+            raise TimeoutError("handshake timed out")
+        return "conn"
+    assert _first_working(["bad", "good", "unused"], attempt) == "conn" and tried == ["bad", "good"]
+    try:
+        _first_working(["bad1", "bad2"], attempt); raise AssertionError("no error")
+    except TimeoutError:
+        pass
     assert len(safe_name("x" * 300)) == 80
     assert unclear_ratio([(0, 10, "a"), (10, 20, "")]) == 0.5 and unclear_ratio([]) == 0
     assert eta_seconds(600, 4.0) == 150
@@ -223,7 +234,47 @@ class Cancelled(Exception):
     pass
 
 
-def _download(url, dst, digest, status, cancel=None, backoff=2):
+def _first_working(addrs, attempt):
+    """attempt(addr) for each address in turn; the first that succeeds wins, else the last error is raised."""
+    err = None
+    for a in addrs:
+        try:
+            return attempt(a)
+        except OSError as ex:
+            err = ex
+    raise err or OSError("no addresses")
+
+
+class _AnyAddressHTTPS(http.client.HTTPSConnection):
+    """Try every address of the host: one GitHub download node stalls the TLS handshake on some networks,
+    and plain urllib only moves on when the TCP connect fails, not the handshake."""
+    def connect(self):
+        if self._tunnel_host:  # behind a proxy: keep the standard path
+            return super().connect()
+        def attempt(info):
+            fam, typ, proto, _, addr = info
+            s = socket.socket(fam, typ, proto)
+            s.settimeout(15)
+            try:
+                s.connect(addr)
+                tls = self._context.wrap_socket(s, server_hostname=self.host)
+            except OSError:
+                s.close()
+                raise
+            tls.settimeout(self.timeout)
+            return tls
+        self.sock = _first_working(socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM), attempt)
+
+
+class _AnyAddressHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_AnyAddressHTTPS, req, context=ssl.create_default_context())
+
+
+_opener = urllib.request.build_opener(_AnyAddressHandler)
+
+
+def _download(url, dst, digest, status, cancel=None, backoff=2, what="speech model"):
     """Download to dst.part, resuming a partial file; verify sha256; 3 retries with backoff."""
     tmp = dst.with_suffix(".part")
     for attempt in range(4):
@@ -231,7 +282,7 @@ def _download(url, dst, digest, status, cancel=None, backoff=2):
             have = tmp.stat().st_size if tmp.exists() else 0
             req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
             try:
-                r = urllib.request.urlopen(req, timeout=30)
+                r = _opener.open(req, timeout=30)
             except urllib.error.HTTPError as ex:
                 if ex.code == 416 and have:  # .part already complete (app closed during the checksum)
                     break
@@ -247,19 +298,19 @@ def _download(url, dst, digest, status, cancel=None, backoff=2):
                             raise Cancelled()
                         f.write(b); done += len(b)
                         speed = (done - have) / max(time.time() - t0, 1e-3) / 1e6
-                        status(f"Downloading speech model: {done >> 20} / {total >> 20} MB ({speed:.1f} MB/s)")
+                        status(f"Downloading {what}: {done >> 20} / {total >> 20} MB ({speed:.1f} MB/s)")
                 if done < total:  # server hung up early without an error: retry and resume
                     raise ConnectionError("short read")
             break
         except urllib.error.HTTPError as ex:
             if attempt == 3:
-                raise RuntimeError(f"Couldn't download the speech model (the server answered {ex.code}). Try again later.") from ex
+                raise RuntimeError(f"Couldn't download the {what} (the server answered {ex.code}). Try again later.") from ex
             time.sleep(backoff * 2 ** attempt)
         except OSError as ex:
             if getattr(ex, "errno", None) == 28:  # ENOSPC
-                raise RuntimeError("Not enough disk space for the speech model. Free up 2 GB and try again.") from ex
+                raise RuntimeError(f"Not enough disk space for the {what}. Free up 2 GB and try again.") from ex
             if attempt == 3:
-                raise RuntimeError("No internet connection. Connect once to download the speech model (1 GB).") from ex
+                raise RuntimeError(f"No internet connection. Connect once to download the {what}.") from ex
             time.sleep(backoff * 2 ** attempt)
     status("Checking the download...")
     if sha256(tmp) != digest:

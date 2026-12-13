@@ -11,7 +11,7 @@ datas += [("backbencher/prompts", "backbencher/prompts"), ("backbencher/theme.js
           ("THIRD-PARTY-NOTICES.txt", "."), ("LICENSE", ".")]
 
 a = Analysis(["scripts/launch.py"], pathex=["."], datas=datas, binaries=binaries,
-             hiddenimports=hidden + ["backbencher.app", "backbencher.engine", "backbencher.system"])
+             hiddenimports=hidden + ["backbencher.app", "backbencher.engine", "backbencher.system", "backbencher.gpu", "backbencher.notes"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Backbencher", console=False, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name="Backbencher", upx=False)

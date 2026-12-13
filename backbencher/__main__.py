@@ -7,6 +7,7 @@ def main(argv=None):
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--transcribe", metavar="FILE")
     ap.add_argument("--out", metavar="DIR")
+    ap.add_argument("--gpu", action="store_true", help="with --transcribe: use GPU mode (downloads it first if needed)")
     ap.add_argument("--notes", metavar="TRANSCRIPT.txt", help="write detailed notes next to a transcript")
     ap.add_argument("--model", help="Ollama notes model (default: qwen3:8b)")
     ap.add_argument("--prompt", metavar="FILE", help="notes prompt (default: the bundled Claude.txt)")
@@ -18,10 +19,11 @@ def main(argv=None):
     elif sys.stdout is None:  # windowed build started without --log-out
         sys.stdout = sys.stderr = open(os.devnull, "w")
     if args.selftest:
-        from . import engine, notes, system
+        from . import engine, gpu, notes, system
         system.selftest()
         engine.selftest()
         notes.selftest()
+        gpu.selftest()
         return 0
     if args.notes:
         from . import engine, notes
@@ -37,9 +39,21 @@ def main(argv=None):
         from . import engine
         out = Path(args.out or ".")
         out.mkdir(parents=True, exist_ok=True)
-        engine.ensure_models(lambda m: None)
+        models = engine.ensure_models(lambda m: None)
+        if args.gpu:
+            from . import gpu
+            pack = (gpu.pick_pack(gpu.detect_gpus()) or ("vulkan", None))[0]
+            if not gpu.installed(pack):
+                gpu.install(pack, lambda m: print(m, end="\r", flush=True))
+            tr = gpu.GpuTranscriber(models, pack)
+        else:
+            tr = engine.Transcriber(models)
         t = time.time()
-        segs = engine.Transcriber().run(args.transcribe, lambda f, m: None)
+        try:
+            segs = tr.run(args.transcribe, lambda f, m: None)
+        finally:
+            if args.gpu:
+                tr.close()
         dt = time.time() - t
         base = out / Path(args.transcribe).stem
         base.with_suffix(".srt").write_text(engine.build_srt(segs), encoding="utf-8")
