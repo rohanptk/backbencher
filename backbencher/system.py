@@ -43,6 +43,35 @@ def on_battery():
     return None
 
 
+def _classify(ac, discharging):
+    if ac is None:
+        return None
+    if not ac:
+        return "battery"
+    return "draining" if discharging else "ac"  # draining: a charger too weak for the load (e.g. a 65 W travel brick)
+
+
+def power_state():
+    """"battery", "draining" (plugged in but the battery still empties), "ac", or None (no battery / unknown)."""
+    if WIN:
+        import ctypes
+        class SBS(ctypes.Structure):  # SYSTEM_BATTERY_STATE
+            _fields_ = [("AcOnLine", ctypes.c_ubyte), ("BatteryPresent", ctypes.c_ubyte), ("Charging", ctypes.c_ubyte),
+                        ("Discharging", ctypes.c_ubyte), ("Spare1", ctypes.c_ubyte * 3), ("Tag", ctypes.c_ubyte),
+                        ("MaxCapacity", ctypes.c_ulong), ("RemainingCapacity", ctypes.c_ulong), ("Rate", ctypes.c_long),
+                        ("EstimatedTime", ctypes.c_ulong), ("DefaultAlert1", ctypes.c_ulong), ("DefaultAlert2", ctypes.c_ulong)]
+        s = SBS()
+        if ctypes.windll.powrprof.CallNtPowerInformation(5, None, 0, ctypes.byref(s), ctypes.sizeof(s)) != 0 or not s.BatteryPresent:
+            return None
+        return _classify(bool(s.AcOnLine), bool(s.Discharging))
+    if MAC:
+        out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+        if "InternalBattery" not in out:
+            return None
+        return _classify("AC Power" in out, "discharging" in out)
+    return None
+
+
 def free_disk_mb(path):
     return int(shutil.disk_usage(path).free // (1 << 20))
 
@@ -80,5 +109,10 @@ def open_path(p, reveal=False):
 def selftest():
     assert isinstance(free_disk_mb(Path.home()), int)
     assert on_battery() in (True, False, None)
+    assert _classify(ac=False, discharging=True) == "battery"
+    assert _classify(ac=True, discharging=True) == "draining"
+    assert _classify(ac=True, discharging=False) == "ac"
+    assert _classify(ac=None, discharging=None) is None
+    assert power_state() in ("battery", "draining", "ac", None)
     with keep_awake():
         pass
