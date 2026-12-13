@@ -1,5 +1,5 @@
 """Backbencher window: welcome (first run), queue of recordings, recent transcripts, settings."""
-import json, queue, shutil, threading, time, traceback, webbrowser
+import json, queue, shutil, sys, threading, time, traceback, webbrowser
 import tkinter as tk
 from collections import deque
 from datetime import date
@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from . import engine as E, notes as N, system as S
+from . import engine as E, gpu as G, notes as N, system as S
 
 THEME = Path(__file__).with_name("theme.json")
 TOK = {k: tuple(v) for k, v in json.loads(THEME.read_text(encoding="utf-8"))["backbencher"].items()}
@@ -63,6 +63,92 @@ def eta_text(frac, started):
     return f"   ~{fmt_minutes(el / frac * (1 - frac))} left"
 
 
+def gpu_on(cfg, gpu):
+    """GPU mode is on, this laptop has a supported card, and the files are there."""
+    return bool(cfg.get("gpu") and gpu and G.installed(gpu[0]))
+
+
+def active_speed(cfg, gpu):
+    if gpu_on(cfg, gpu):
+        return cfg.get("gpu_speed") or cfg["speed"] * G.SPEEDUP[gpu[0]]
+    return cfg["speed"]
+
+
+def power_warning(state, gpu):
+    if gpu:
+        return {"battery": "On battery: GPU mode drains it fast. Plug in the main charger.",
+                "draining": "This charger can't keep up with GPU mode. Expect slower runs or a draining battery."}.get(state)
+    return "On battery: plug in, this takes a while." if state == "battery" else None
+
+
+def size_text(mb):
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb} MB"
+
+
+def offer_text(cfg, gpu):
+    cpu = 90 * 60 / cfg["speed"]
+    return (f"Your laptop has an {gpu[1]}. GPU mode transcribes a 90-minute class in about "
+            f"{fmt_minutes(cpu / G.SPEEDUP[gpu[0]])} instead of {fmt_minutes(cpu)}.\n"
+            f"It's a one-time {size_text(G.download_mb(gpu[0]))} download. Best when plugged into your main charger.")
+
+
+def should_offer(cfg, gpu, platform=sys.platform):
+    return platform == "win32" and gpu is not None and not cfg.get("gpu_offer_seen")
+
+
+def install_gpu(app, pack, status, done):
+    """Worker thread: download GPU mode, then turn it on. done(error or None) runs on the Tk thread."""
+    def work():
+        try:
+            G.install(pack, lambda m: app.ui(status, m))
+            app.cfg["gpu"] = True
+            app.ui(app.save)
+            app.ui(done, None)
+        except Exception as ex:
+            traceback.print_exc()
+            app.ui(done, str(ex).splitlines()[0][:200])
+    threading.Thread(target=work, daemon=True).start()
+
+
+class GpuOffer(ctk.CTkToplevel):
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title("Faster transcription")
+        self.transient(app)
+        self.resizable(False, False)
+        ctk.CTkLabel(self, text="Faster transcription is available", font=font(16, "bold")).pack(anchor="w", padx=20, pady=(18, 6))
+        self.msg = ctk.CTkLabel(self, text=offer_text(app.cfg, app.gpu), wraplength=420, justify="left")
+        self.msg.pack(anchor="w", padx=20)
+        box = ctk.CTkFrame(self, fg_color="transparent"); box.pack(anchor="e", padx=20, pady=16)
+        self.later = ctk.CTkButton(box, text="Not now", width=100, fg_color="transparent", border_width=1,
+                                   text_color=TOK["ink"], hover_color=TOK["rule"], command=self.not_now)
+        self.later.pack(side="left", padx=(0, 8))
+        self.on = ctk.CTkButton(box, text="Turn on GPU mode", width=160, command=self.turn_on)
+        self.on.pack(side="left")
+        self.after(100, self.lift)
+
+    def not_now(self):
+        self.app.cfg["gpu_offer_seen"] = True
+        self.app.save()
+        self.destroy()
+
+    def turn_on(self):
+        self.app.cfg["gpu_offer_seen"] = True
+        self.on.configure(state="disabled", text="Downloading…"); self.later.configure(state="disabled")
+        def done(err):
+            if not self.winfo_exists():
+                return
+            if err:
+                self.msg.configure(text=f"Couldn't turn on GPU mode: {err}\nYou can try again in Settings.")
+                self.later.configure(state="normal", text="Close", command=self.destroy)
+            else:
+                self.destroy()
+            if isinstance(self.app.screen, Main):
+                self.app.screen.refresh()
+        install_gpu(self.app, self.app.gpu[0], lambda m: self.winfo_exists() and self.msg.configure(text=m), done)
+
+
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self):
         super().__init__()
@@ -79,17 +165,30 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cfg.setdefault("opts", dict(DEFAULT_OPTS)); self.cfg.setdefault("speed", 4.0)
         self.events = queue.Queue()  # worker threads hand UI updates to the Tk thread through this
         self.busy = False
+        self.gpu = None  # (pack, card name) once detected; None: no dedicated GPU, or not known yet
+        self.live_gpu = None  # the running GPU engine, closed with the window
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(120, self.poll)
         self.screen = None
         ready = self.cfg.get("cohort") and self.cfg.get("out_root") and E.find_models(E.app_dir(), E.DATA)
         self.show(Main if ready else Welcome)
+        if sys.platform == "win32":
+            threading.Thread(target=lambda: self.ui(self.gpu_detected, G.pick_pack(G.detect_gpus())), daemon=True).start()
+
+    def gpu_detected(self, gpu, platform=sys.platform):
+        self.gpu = gpu
+        if isinstance(self.screen, Main):
+            self.screen.refresh()
+            if should_offer(self.cfg, gpu, platform):
+                GpuOffer(self)
 
     def show(self, cls):
         if self.screen:
             self.screen.destroy()
         self.screen = cls(self)
         self.screen.pack(fill="both", expand=True, padx=24, pady=18)
+        if cls is Main and should_offer(self.cfg, self.gpu):  # finished first-run setup after the GPU was found
+            GpuOffer(self)
 
     def ui(self, fn, *args):
         self.events.put((fn, args))
@@ -112,6 +211,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def on_close(self):
         if self.busy and not messagebox.askyesno("Stop transcribing?", "Finished recordings are kept.", parent=self):
             return
+        if self.live_gpu:
+            self.live_gpu.close()
         self.destroy()
 
 
@@ -405,6 +506,7 @@ class Main(ctk.CTkFrame):
     def __init__(self, app):
         super().__init__(app, fg_color="transparent")
         self.app, self.rows = app, []
+        self.gpu_note = ""  # "GPU mode didn't work this time", kept until the next run
         cfg = app.cfg
         app.current_prompt_text = self.prompt_text
 
@@ -539,11 +641,13 @@ class Main(ctk.CTkFrame):
             self.go.configure(text="Transcribe", state="disabled")
             return
         total = sum(r.duration for r in ready)
-        eta = E.eta_seconds(total, self.app.cfg["speed"])
-        self.pre.configure(text=f"{plural(len(ready), 'recording')}, {fmt_minutes(total)} of audio, about {fmt_minutes(eta)} on this laptop.")
-        warns = []
-        if S.on_battery():
-            warns.append("On battery: plug in, this takes a while.")
+        gpu = gpu_on(self.app.cfg, self.app.gpu)
+        eta = E.eta_seconds(total, active_speed(self.app.cfg, self.app.gpu))
+        self.pre.configure(text=f"{plural(len(ready), 'recording')}, {fmt_minutes(total)} of audio, about {fmt_minutes(eta)} on this laptop"
+                                + (" with GPU mode." if gpu else "."))
+        warns = [self.gpu_note] if self.gpu_note else []
+        if pw := power_warning(S.power_state(), gpu):
+            warns.append(pw)
         root = Path(self.app.cfg["out_root"])
         if root.exists() and S.free_disk_mb(root) < 500:
             warns.append("Low disk space.")
@@ -573,18 +677,27 @@ class Main(ctk.CTkFrame):
             r.set_waiting()
         names = {r: E.fit_name(out_dir, r.out_name()).name for r in jobs}  # read Tk entries here, not from the worker thread
         self.app.busy = True
+        self.gpu_note = ""
         self.go.configure(text="Transcribing…", state="disabled")
         self.opts_open = False
         self.render_opts()
         notes = (self.prompt_text(), notes_args(cfg)) if opts.get("notes") else None
-        threading.Thread(target=self.work, args=(jobs, names, out_dir, opts, prompt_text, course, notes), daemon=True).start()
+        pack = self.app.gpu[0] if gpu_on(cfg, self.app.gpu) else None
+        threading.Thread(target=self.work, args=(jobs, names, out_dir, opts, prompt_text, course, notes, pack), daemon=True).start()
 
-    def work(self, jobs, names, out_dir, opts, prompt_text, course, notes=None):
+    def work(self, jobs, names, out_dir, opts, prompt_text, course, notes=None, pack=None):
         ui = self.app.ui
         try:
             models = E.ensure_models(lambda m: ui(lambda: self.pre.configure(text=m)))
             ui(lambda: self.pre.configure(text="Loading the speech model…"))
-            tr = E.Transcriber(models)
+            tr = None
+            if pack:
+                try:
+                    tr = self.app.live_gpu = G.GpuTranscriber(models, pack)
+                except G.GpuFailed:
+                    traceback.print_exc()
+                    ui(self.gpu_fell_back)
+            tr = tr or E.Transcriber(models)
         except Exception as ex:
             traceback.print_exc()
             for r in jobs:
@@ -604,12 +717,19 @@ class Main(ctk.CTkFrame):
                     ui(r.progress, frac, t0)
                     ui(self.app.title, f"{(done + frac * r.duration) / total:.0%} · Backbencher")
                 try:
-                    segs = tr.run(r.path, prog, cancel=r.cancel, on_text=lambda t, r=r: ui(r.add_preview, t))
+                    try:
+                        segs = tr.run(r.path, prog, cancel=r.cancel, on_text=lambda t, r=r: ui(r.add_preview, t))
+                    except G.GpuFailed:  # driver reset, out of GPU memory: this recording and the rest go to the CPU
+                        traceback.print_exc()
+                        tr.close(); self.app.live_gpu = None
+                        ui(self.gpu_fell_back)
+                        tr, t0 = E.Transcriber(models), time.time()
+                        segs = tr.run(r.path, prog, cancel=r.cancel, on_text=lambda t, r=r: ui(r.add_preview, t))
                     prompt, where = E.save_outputs(segs, out_dir / names[r], opts, prompt_text, E.DATA / "Unsaved")
                     base = where / names[r]
                     wall = time.time() - t0
                     if r.duration > 60:
-                        self.app.cfg["speed"] = round(r.duration / wall, 2)
+                        self.app.cfg["gpu_speed" if isinstance(tr, G.GpuTranscriber) else "speed"] = round(r.duration / wall, 2)
                     ui(self.one_done, r, segs, base, prompt, opts, course, where != out_dir)
                     if notes:
                         self.write_notes(r, base, E.build_txt(segs), notes)
@@ -619,7 +739,13 @@ class Main(ctk.CTkFrame):
                     traceback.print_exc()
                     ui(r.set_failed, ex)
                 done += r.duration
+        if self.app.live_gpu:
+            self.app.live_gpu.close(); self.app.live_gpu = None
         ui(self.finished)
+
+    def gpu_fell_back(self):
+        self.gpu_note = "GPU mode didn't work this time, used CPU."
+        self.warn.configure(text=self.gpu_note)
 
     def write_notes(self, r, base, txt, notes):
         """Worker thread: notes for one finished transcript. Failures never touch the saved transcript."""
@@ -692,7 +818,7 @@ class Settings(ctk.CTkToplevel):
         super().__init__(app)
         self.app, self.main = app, main
         self.title("Settings")
-        self.geometry("560x540")
+        self.geometry("560x620")
         self.transient(app)
         cfg = app.cfg
         pad = {"anchor": "w", "padx": 20}
@@ -715,6 +841,18 @@ class Settings(ctk.CTkToplevel):
         if not bundled:
             ctk.CTkButton(self, text="Download again", width=130, command=self.redownload).pack(pady=(4, 0), **pad)
 
+        self.gpu_switch = None
+        if app.gpu:  # only laptops with a dedicated graphics card see this
+            ctk.CTkLabel(self, text="Speed", font=font(14, "bold")).pack(pady=(14, 2), **pad)
+            box = ctk.CTkFrame(self, fg_color="transparent"); box.pack(**pad)
+            self.gpu_switch = ctk.CTkSwitch(box, text="GPU mode", command=self.toggle_gpu)
+            self.gpu_switch.pack(side="left")
+            self.gpu_info = ctk.CTkLabel(box, text="", text_color=TOK["muted"], wraplength=300, justify="left")
+            self.gpu_info.pack(side="left", padx=10)
+            self.gpu_remove = ctk.CTkButton(box, text="Remove download", width=130, fg_color="transparent", border_width=1,
+                                            text_color=TOK["ink"], hover_color=TOK["rule"], command=self.remove_gpu)
+            self.show_gpu()
+
         ctk.CTkLabel(self, text="Notes", font=font(14, "bold")).pack(pady=(14, 2), **pad)
         ctk.CTkLabel(self, text="Written on this laptop through Ollama. Model name:",
                      text_color=TOK["muted"], wraplength=500, justify="left").pack(**pad)
@@ -729,6 +867,38 @@ class Settings(ctk.CTkToplevel):
         ctk.CTkButton(box, text="Open prompts folder", command=lambda: S.open_path(USER_PROMPTS)).pack(side="left")
         ctk.CTkButton(box, text="Open log", command=lambda: LOG.exists() and S.open_path(LOG)).pack(side="left", padx=8)
         self.after(100, self.lift)
+
+    def show_gpu(self, msg=None):
+        pack, have = self.app.gpu[0], G.installed(self.app.gpu[0])
+        (self.gpu_switch.select if gpu_on(self.app.cfg, self.app.gpu) else self.gpu_switch.deselect)()
+        self.gpu_info.configure(text=msg or (f"uses {size_text(G.PACKS[pack]['mb'] + G.MODEL['mb'] + G.VAD['mb'])}" if have
+                                             else f"{size_text(G.download_mb(pack))} download, {self.app.gpu[1]}"))
+        if have:
+            self.gpu_remove.pack(side="left")
+        else:
+            self.gpu_remove.pack_forget()
+
+    def toggle_gpu(self):
+        pack = self.app.gpu[0]
+        if not self.gpu_switch.get():
+            self.app.cfg["gpu"] = False; self.app.save(); self.show_gpu(); self.main.refresh()
+        elif G.installed(pack):
+            self.app.cfg["gpu"] = True; self.app.save(); self.show_gpu(); self.main.refresh()
+        else:
+            self.gpu_switch.configure(state="disabled")
+            def done(err):
+                if self.winfo_exists():
+                    self.gpu_switch.configure(state="normal")
+                    self.show_gpu(f"Couldn't turn on GPU mode: {err}" if err else None)
+                self.main.refresh()
+            install_gpu(self.app, pack, lambda m: self.winfo_exists() and self.gpu_info.configure(text=m), done)
+
+    def remove_gpu(self):
+        if self.app.busy:
+            self.show_gpu("Wait for the current transcription to finish.")
+            return
+        G.remove(self.app.gpu[0])
+        self.app.cfg["gpu"] = False; self.app.save(); self.show_gpu(); self.main.refresh()
 
     def save_notes(self):
         self.app.cfg["ollama_model"] = self.nmodel.get().strip()
@@ -795,3 +965,51 @@ def smoke():
         app.update(); time.sleep(0.05)
     app.destroy()
     assert ran, "UI updates stopped after one failed"
+    _smoke_gpu()
+
+
+def _smoke_gpu():
+    """GPU mode UI without a GPU: card detection and installs are faked."""
+    rtx = ("vulkan", "NVIDIA GeForce RTX 5070 Laptop GPU")
+    assert power_warning("battery", True) == "On battery: GPU mode drains it fast. Plug in the main charger."
+    assert power_warning("draining", True) == "This charger can't keep up with GPU mode. Expect slower runs or a draining battery."
+    assert power_warning("ac", True) is None and power_warning(None, True) is None
+    assert power_warning("battery", False) == "On battery: plug in, this takes a while." and power_warning("draining", False) is None
+    real_installed = G.installed
+    G.installed = lambda pack: True
+    try:
+        assert active_speed({"speed": 4.0, "gpu": True}, rtx) == 4.0 * G.SPEEDUP["vulkan"]
+        assert active_speed({"speed": 4.0, "gpu": True, "gpu_speed": 12.0}, rtx) == 12.0
+        assert active_speed({"speed": 4.0, "gpu": False, "gpu_speed": 12.0}, rtx) == 4.0
+        assert active_speed({"speed": 4.0, "gpu": True}, None) == 4.0
+    finally:
+        G.installed = real_installed
+    G_dl = G.download_mb
+    G.download_mb = lambda pack: 575
+    try:
+        t = offer_text({"speed": 3.8}, rtx)
+        assert "NVIDIA GeForce RTX 5070 Laptop GPU" in t and "about 8 min instead of 24 min" in t and "575 MB" in t, t
+        assert should_offer({}, rtx, "win32") and not should_offer({"gpu_offer_seen": True}, rtx, "win32")
+        assert not should_offer({}, None, "win32") and not should_offer({}, rtx, "darwin")
+        app = App()
+        app.save = lambda: None
+        app.cfg = {**app.cfg, "speed": 3.8}
+        app.cfg.pop("gpu_offer_seen", None)
+        app.gpu_detected(rtx, platform="win32")
+        offers = [w for w in app.winfo_children() if isinstance(w, GpuOffer)]
+        assert len(offers) == 1
+        offers[0].not_now()
+        assert app.cfg["gpu_offer_seen"] and not app.cfg.get("gpu")
+        app.gpu_detected(rtx, platform="win32")  # second launch: no popup
+        assert not [w for w in app.winfo_children() if isinstance(w, GpuOffer) and w.winfo_exists()]
+        if isinstance(app.screen, Main):
+            s = Settings(app, app.screen)
+            assert s.gpu_switch is not None
+            s.destroy()
+            app.gpu = None
+            s = Settings(app, app.screen)
+            assert s.gpu_switch is None  # no dedicated GPU: no Speed row
+            s.destroy()
+        app.destroy()
+    finally:
+        G.download_mb = G_dl
