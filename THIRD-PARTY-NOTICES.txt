@@ -23,6 +23,13 @@ tkinterdnd2         MIT             https://github.com/Eugeny/tkinterdnd2  (bund
 Python and Tcl/Tk   PSF / Tcl license
 Speech models (offline builds only): see models/MODEL-LICENSES.txt.
 
+Downloaded only if GPU mode is turned on (Windows, into the app's data folder, not shipped in the zips):
+  whisper.cpp v1.9.6 (whisper-server, Vulkan build)  MIT  https://github.com/ggml-org/whisper.cpp
+    built by .github/workflows/gpu-pack.yml, published as the gpu-pack-1 release of this repository
+  Hinglish turbo model (ggml-hinglish-turbo-q5_0.bin)  Apache 2.0  https://huggingface.co/alexthe4566/indic-whisper-ggml
+    derived from OpenAI Whisper large-v3-turbo, MIT, Copyright (c) 2022 OpenAI
+  Silero VAD (ggml-silero-v5.1.2.bin)  MIT  https://huggingface.co/ggml-org/whisper-vad
+
 
 ================================================================================
 

@@ -39,6 +39,8 @@ Parts the model can't make out, such as crosstalk or a far-away voice with no mi
 **Notes without leaving the app (optional):** tick **Write notes** in the Save options, or click **Make notes** on any finished or Recent transcript. The notes follow your chosen notes prompt, including the Open Items to Verify checklist and a Glossary.
 Install [Ollama](https://ollama.com), then run `ollama pull qwen3:8b` once (5 GB). It needs 16 GB of RAM and takes about 15 to 25 minutes for a 90-minute class. Long classes are written in 15-minute parts, then joined, so less gets summarised away. Treat these as a first draft: where the audio is unclear, a small local model can miss or misread things. For the most careful notes, paste the notes prompt into Claude or Gemini instead.
 
+**GPU mode (Windows, optional):** laptops and desktops with an NVIDIA, AMD Radeon or Intel Arc graphics card can transcribe on the graphics card. The app offers it once when it finds one, or switch it on in Settings, under Speed. It's a one-time download of about 575 MB. On an RTX 5070 laptop a 90-minute class took about 4 minutes instead of 20 ([benchmark](docs/benchmarks/2026-12-14-gpu-vs-cpu.html)). It's fastest on the main charger: on battery, or on a charger too weak for the load, the app says so. If the graphics card fails mid-class, the app finishes on the CPU, so the transcript is never lost. **Remove download** in Settings frees the space.
+
 **Your own prompts:** Settings, then **Open prompts folder**, and drop in a `.txt`. If it contains `[PASTE YOUR RAW CLASS TRANSCRIPT HERE]`, the transcript goes there. Otherwise it's added at the end.
 
 **Something went wrong?** Settings, then **Open log**. Send that file to whoever shared the app with you.
@@ -51,6 +53,7 @@ uv run -m backbencher                  # the app
 uv run -m backbencher --selftest       # tests
 uv run -m backbencher --transcribe lecture.m4a --out out/   # headless
 uv run -m backbencher --notes lecture.txt --model qwen3:8b  # notes for a transcript
+uv run -m backbencher --transcribe class.m4a --gpu         # transcribe on the graphics card (Windows)
 powershell scripts/build_windows.ps1   # portable Windows zips
 ```
 Mac builds and both zips come from `.github/workflows/release.yml`. Run it from the Actions tab, or push a `v*` tag.
