@@ -735,7 +735,7 @@ class Main(ctk.CTkFrame):
             return
         total = sum(r.duration for r in jobs) or 1
         done = 0.0
-        with S.keep_awake():
+        with S.keep_awake(), S.full_speed():
             for r in jobs:
                 if r.cancel.is_set():
                     ui(r.set_cancelled)

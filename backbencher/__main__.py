@@ -48,9 +48,11 @@ def main(argv=None):
             tr = gpu.GpuTranscriber(models, pack)
         else:
             tr = engine.Transcriber(models)
+        from . import system
         t = time.time()
         try:
-            segs = tr.run(args.transcribe, lambda f, m: None)
+            with system.full_speed():
+                segs = tr.run(args.transcribe, lambda f, m: None)
         finally:
             if args.gpu:
                 tr.close()

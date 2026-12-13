@@ -26,6 +26,41 @@ def keep_awake():
         yield
 
 
+def _power_throttling(control=None):
+    """Read, or with control=0/1 set, this process's EXECUTION_SPEED power throttling (Windows' efficiency mode).
+    Returns (ControlMask, StateMask): (0, 0) is Windows' own choice, (1, 0) opted out."""
+    import ctypes, ctypes.wintypes as w
+    class PPT(ctypes.Structure):  # PROCESS_POWER_THROTTLING_STATE
+        _fields_ = [("Version", w.ULONG), ("ControlMask", w.ULONG), ("StateMask", w.ULONG)]
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = w.HANDLE  # a 64-bit pseudo-handle: without this ctypes truncates it
+    k.GetProcessInformation.argtypes = k.SetProcessInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    s = PPT(1, control or 0, 0)
+    if control is not None:
+        k.SetProcessInformation(k.GetCurrentProcess(), 4, ctypes.byref(s), ctypes.sizeof(s))  # ProcessPowerThrottling
+    s = PPT(1, 0, 0)
+    k.GetProcessInformation(k.GetCurrentProcess(), 4, ctypes.byref(s), ctypes.sizeof(s))
+    return s.ControlMask, s.StateMask
+
+
+def _throttle_state():
+    return _power_throttling()
+
+
+@contextlib.contextmanager
+def full_speed():
+    """Opt out of efficiency mode for a job: Windows 11 moves a background window's threads onto the
+    efficiency cores and a transcription runs ~6x slower. Idle again, Windows decides as usual."""
+    if not WIN:
+        yield
+        return
+    _power_throttling(1)
+    try:
+        yield
+    finally:
+        _power_throttling(0)
+
+
 def on_battery():
     if WIN:
         import ctypes
@@ -114,5 +149,10 @@ def selftest():
     assert _classify(ac=True, discharging=False) == "ac"
     assert _classify(ac=None, discharging=None) is None
     assert power_state() in ("battery", "draining", "ac", None)
+    if WIN:  # Windows' efficiency mode made a background transcription 6x slower (6.5x vs 1.1x real time)
+        assert _throttle_state() == (0, 0)  # Windows decides while idle
+        with full_speed():
+            assert _throttle_state() == (1, 0)  # opted out of efficiency mode during a job
+        assert _throttle_state() == (0, 0)
     with keep_awake():
         pass
