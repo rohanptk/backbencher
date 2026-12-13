@@ -1,0 +1,62 @@
+name: gpu-pack
+
+# Builds whisper.cpp's server with Vulkan for Windows (ggml-org publishes no Windows Vulkan build).
+# Run by hand once per whisper.cpp update; the app pins the zip's sha256 (backbencher/gpu.py).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag for the pack
+        default: gpu-pack-1
+
+permissions:
+  contents: write
+
+env:
+  WHISPER_CPP: v1.9.6
+  VULKAN_VERSION: 1.4.357.0  # same SDK llama.cpp's Windows release uses
+
+jobs:
+  vulkan-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Vulkan SDK (LunarG installer, as llama.cpp's release does)
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: ${{ env.WHISPER_CPP }}
+
+      - name: Build whisper-server and whisper-cli
+        shell: pwsh
+        # NATIVE=OFF: the runner's CPU flags must not leak into the exe; static CRT: no VC++ redistributable needed
+        run: |
+          cmake -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_EXAMPLES=ON `
+                -DWHISPER_BUILD_TESTS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build --config Release -j 4 --target whisper-server whisper-cli
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pack | Out-Null
+          Copy-Item build/bin/Release/whisper-server.exe, build/bin/Release/whisper-cli.exe, LICENSE pack/
+          Compress-Archive -Path pack/* -DestinationPath whisper-vulkan-win-x64.zip
+          Get-ChildItem pack | Format-Table Name, Length
+          "sha256: $((Get-FileHash whisper-vulkan-win-x64.zip -Algorithm SHA256).Hash.ToLower())"
+          "size:   $((Get-Item whisper-vulkan-win-x64.zip).Length)"
+
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "GPU pack (whisper.cpp ${{ env.WHISPER_CPP }}, Vulkan, Windows)"
+          body: Downloaded by Backbencher when GPU mode is turned on. Not an app release.
+          prerelease: true
+          make_latest: false
+          files: whisper-vulkan-win-x64.zip
