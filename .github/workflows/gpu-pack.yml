@@ -5,6 +5,9 @@ name: gpu-pack
 # The build job runs third-party code (whisper.cpp, the Vulkan SDK installer) with a read-only token;
 # only the publish job, which runs no third-party code, can write.
 on:
+  push:  # manual runs need the file on main; until GPU mode is merged, a change to this file builds the pack
+    branches: [feature/gpu-mode]
+    paths: [.github/workflows/gpu-pack.yml]
   workflow_dispatch:
     inputs:
       tag:
@@ -78,7 +81,7 @@ jobs:
 
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: ${{ inputs.tag }}
+          tag_name: ${{ inputs.tag || 'gpu-pack-1' }}
           target_commitish: ${{ github.sha }}
           name: "GPU pack (whisper.cpp v1.9.6, Vulkan, Windows)"
           body: Downloaded by Backbencher when GPU mode is turned on. Not an app release.
