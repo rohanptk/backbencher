@@ -31,3 +31,26 @@ real time here. The current Apex model is already the newest Hinglish model, so 
   deleting the CPU model (required; "Download again" already exists), managing Ollama models.
 - Anti-goals: anything a non-technical user has to configure; GPU mode ever losing a transcript (fallback, not failure).
 
+
+## Phase 1 results (2026-12-14, RTX 5070 Laptop, 280 W charger, 10-min clip of the Dec 2 lecture)
+
+| Engine | Time for 10 min | Speed | Words (after `dedupe_loops`) |
+|---|---|---|---|
+| CPU (current app, sherpa-onnx int8 Apex) | ~158 s | 3.8x real time | 933 |
+| Vulkan pack (whisper-cli, turbo q5_0, fallback on) | 53-67 s | ~10x | 1,436 (fallback off) |
+| CUDA 12.4 (ggml-org b5907), fallback on | 64-105 s (first run slower) | ~7x | - |
+| Vulkan, temperature fallback off (`-nf`) | 12.2 s | ~49x | 1,436 |
+| CUDA, fallback off | 12.1 s | ~50x | 1,061 |
+
+- Both ran on the RTX 5070: Vulkan picked it as device 0 on its own (Intel UHD was device 1), so no device override is needed.
+  CUDA 12.4 runs on the RTX 50 series (compute capability 12.0).
+- 80% of the GPU time with fallback on is whisper's temperature-fallback resampling (71 fallbacks); GPU compute was ~4 s.
+  The app sends temperature 0 and no fallback; loops are cut by `dedupe_loops` instead.
+- The CPU path keeps less of the lecture: the GPU transcripts recover whole sentences the CPU run dropped. Some loops survive
+  `dedupe_loops` in whisper-cli's 30 s windows; Phase 2 measures this again through the app's VAD chunks.
+- **Decision: drop the CUDA pack.** It is no faster than Vulkan (rule: keep only if ≥1.3x), is 701 MB vs 26 MB, and
+  needs NVIDIA. Every supported GPU, NVIDIA included, gets the Vulkan pack: 26 MB + 548 MB model ≈ 600 MB.
+- Vulkan pack: `https://github.com/rohanptk/backbencher/releases/download/gpu-pack-1/whisper-vulkan-win-x64.zip`,
+  27,649,286 bytes, sha256 `dff501f89846c62b6f4f1922d7c57d38e06aef39d88148e09d2d10eb824cc05c`.
+- Provisional `SPEEDUP["vulkan"] = 10` (conservative; whisper-cli measured ~13x with fallback off); Phase 2 re-measures
+  through the app path and replaces it.
