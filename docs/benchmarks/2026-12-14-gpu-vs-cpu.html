@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backbencher: GPU vs CPU transcription speed</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-1: #ffffff; --panel: #f7f7f7; --border: #e3e3e3;
+    --text-primary: #191919; --text-secondary: #666666; --grid: #e6e6e6;
+    --gpu: #257de0; --cpu: #f47230;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-1: #191919; --panel: #202020; --border: #333333;
+      --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #2e2e2e;
+      --gpu: #338ced; --cpu: #e76624;
+    }
+  }
+  html, body { margin: 0; }
+  .viz-root { background: var(--surface-1); color: var(--text-primary); min-height: 100vh;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 28px 20px 40px; box-sizing: border-box; }
+  .wrap { max-width: 820px; margin: 0 auto; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0 0 6px; }
+  .lede { color: var(--text-secondary); margin: 0 0 22px; }
+  .lede b { color: var(--text-primary); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .tile, .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .tile .k { color: var(--text-secondary); font-size: 13px; }
+  .tile .v { font-size: 30px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .card { margin-bottom: 16px; position: relative; }
+  .card h2 { font-size: 16px; font-weight: 600; margin: 0 0 2px; }
+  .card p.sub { color: var(--text-secondary); font-size: 13px; margin: 0 0 12px; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-secondary); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { fill: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+  svg text.val { fill: var(--text-primary); font-size: 13px; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--text-secondary); font-weight: 500; }
+  td.n, th.n { text-align: right; }
+  .notes { color: var(--text-secondary); font-size: 13px; }
+  .notes li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+  <h1>GPU vs CPU transcription speed</h1>
+  <p class="lede">On the 280 W charger, the RTX 5070 transcribed the same lecture <b id="lede-x"></b> faster than the CPU,
+    and kept <b id="lede-words"></b> more words.</p>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">90-min class, CPU (280 W)</div><div class="v" id="t-cpu"></div></div>
+    <div class="tile"><div class="k">90-min class, GPU (280 W)</div><div class="v" id="t-gpu"></div></div>
+    <div class="tile"><div class="k">GPU speed-up (280 W)</div><div class="v" id="t-x"></div></div>
+  </div>
+
+  <div class="card" id="c-minutes">
+    <h2>Minutes to transcribe a 90-minute class</h2>
+    <p class="sub">Shorter is better. Worked out from each run's measured speed.</p>
+    <div class="legend"><span><i style="background:var(--cpu)"></i>CPU</span><span><i style="background:var(--gpu)"></i>GPU (RTX 5070)</span></div>
+    <svg id="ch-minutes" role="img" aria-label="Minutes to transcribe a 90-minute class, per run"></svg>
+    <div class="tip"></div>
+  </div>
+
+  <div class="card" id="c-speed">
+    <h2>Speed, times real time</h2>
+    <p class="sub">Longer is better. 20x means 1 minute of audio in 3 seconds.</p>
+    <div class="legend"><span><i style="background:var(--cpu)"></i>CPU</span><span><i style="background:var(--gpu)"></i>GPU (RTX 5070)</span></div>
+    <svg id="ch-speed" role="img" aria-label="Transcription speed in times real time, per run"></svg>
+    <div class="tip"></div>
+  </div>
+
+  <div class="card" id="c-table">
+    <h2>All runs</h2>
+    <p class="sub">Same 10-minute clip of the Dec 2 lecture each time. Performance mode in Armoury Crate.</p>
+    <table><thead><tr><th>Run</th><th>Power</th><th class="n">Speed</th><th class="n">90-min class</th><th class="n">Words kept</th></tr></thead>
+      <tbody id="rows"></tbody></table>
+  </div>
+
+  <ul class="notes">
+    <li>Measured 14 Dec 2026 on an ASUS TUF Gaming F16 (i7-14650HX, 32 GB, RTX 5070 Laptop GPU), app branch <code>feature/gpu-mode</code>, one run each.</li>
+    <li>CPU = today's engine (sherpa-onnx, 8 threads, foreground). GPU = whisper.cpp with Vulkan, 2-minute pieces.</li>
+    <li>CPU on the travel charger and on battery wasn't measured; on battery Windows throttles the CPU further.</li>
+    <li>"Words kept": the GPU picks up sentences the CPU path drops. Word counts include the app's loop clean-up.</li>
+  </ul>
+</div>
+</div>
+<script>
+const RUNS = [  // measured: docs/superpowers/specs/2026-12-13-gpu-mode-design.md, bench.py
+  {run: "CPU", engine: "cpu", power: "280 W main charger", speed: 4.5, words: 923},
+  {run: "GPU", engine: "gpu", power: "280 W main charger", speed: 20.5, words: 1112},
+  {run: "GPU", engine: "gpu", power: "65-100 W travel charger", speed: 14.6, words: 1112},
+  {run: "GPU", engine: "gpu", power: "Battery", speed: 13.8, words: 1112},
+];
+const mins = (r) => 90 / r.speed;
+const fmtMin = (m) => m >= 10 ? `${Math.round(m)} min` : `${m.toFixed(1)} min`;
+const cpu = RUNS[0], gpu = RUNS[1];
+document.getElementById("lede-x").textContent = `${(gpu.speed / cpu.speed).toFixed(1)} times`;
+document.getElementById("lede-words").textContent = `${Math.round((gpu.words / cpu.words - 1) * 100)}%`;
+document.getElementById("t-cpu").textContent = fmtMin(mins(cpu));
+document.getElementById("t-gpu").textContent = fmtMin(mins(gpu));
+document.getElementById("t-x").textContent = `${(gpu.speed / cpu.speed).toFixed(1)}x`;
+const tb = document.getElementById("rows");
+for (const r of RUNS) {
+  const tr = tb.insertRow();
+  [r.run === "CPU" ? "CPU" : "GPU (RTX 5070)", r.power, `${r.speed}x`, fmtMin(mins(r)), r.words.toLocaleString()].forEach((v, i) => {
+    const td = tr.insertCell(); td.textContent = v; if (i > 1) td.className = "n";
+  });
+}
+
+function bars(svgId, value, label) {
+  const svg = document.getElementById(svgId), card = svg.parentElement, tip = card.querySelector(".tip");
+  const NS = "http://www.w3.org/2000/svg", row = 34, gap = 8, left = 210, right = 70;
+  const w = svg.clientWidth || 600, h = RUNS.length * (row + gap);
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.setAttribute("height", h); svg.replaceChildren();
+  const max = Math.max(...RUNS.map(value)), x = (v) => (w - left - right) * v / max;
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.appendChild(e); return e; };
+  RUNS.forEach((r, i) => {
+    const y = i * (row + gap), bw = Math.max(2, x(value(r)));
+    el("text", {x: left - 10, y: y + row / 2 + 4, "text-anchor": "end"}, `${r.run} · ${r.power}`);
+    // bar with 4 px rounded end, square at the baseline
+    el("path", {d: `M${left},${y + 6}h${bw - 4}a4,4 0 0 1 4,4v${row - 20}a4,4 0 0 1 -4,4h${-(bw - 4)}z`,
+                style: `fill: var(--${r.engine})`});
+    el("text", {x: left + bw + 6, y: y + row / 2 + 4, class: "val"}, label(r));
+    const hit = el("rect", {x: 0, y, width: w, height: row, fill: "transparent"});
+    hit.addEventListener("mousemove", (ev) => {
+      const b = card.getBoundingClientRect();
+      tip.textContent = `${r.run} on ${r.power}: ${r.speed}x real time, 90-min class in ${fmtMin(mins(r))}, ${r.words} words`;
+      tip.style.display = "block";
+      tip.style.left = Math.min(ev.clientX - b.left + 12, b.width - tip.offsetWidth - 8) + "px";
+      tip.style.top = (ev.clientY - b.top + 14) + "px";
+    });
+    hit.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  });
+  el("line", {x1: left, x2: left, y1: 0, y2: h - gap, style: "stroke: var(--grid)"});
+}
+const draw = () => { bars("ch-minutes", mins, (r) => fmtMin(mins(r))); bars("ch-speed", (r) => r.speed, (r) => `${r.speed}x`); };
+draw(); addEventListener("resize", draw);
+</script>
+</body>
+</html>
