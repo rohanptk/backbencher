@@ -97,18 +97,33 @@ def should_offer(cfg, gpu, platform=sys.platform):
     return platform == "win32" and gpu is not None and not cfg.get("gpu_offer_seen") and not cfg.get("gpu")
 
 
+def gpu_notes(app):
+    """Words for the line under the recordings when GPU mode is on but can't be used."""
+    if app.gpu_missing:
+        return ["GPU mode is on, but your graphics card is switched off (Eco mode in Armoury Crate or a similar setting). Using CPU."]
+    return []
+
+
 def install_gpu(app, pack, status, done):
-    """Worker thread: download GPU mode, then turn it on. done(error or None) runs on the Tk thread."""
+    """Download GPU mode in a worker thread, then turn it on; done(error or None) runs on the Tk thread.
+    False if a download is already running (popup and Settings would write the same file)."""
+    if app.installing:
+        return False
+    app.installing = True
+    def finish(err):
+        app.installing = False
+        done(err)
     def work():
         try:
             G.install(pack, lambda m: app.ui(status, m))
             app.cfg["gpu"] = True
             app.ui(app.save)
-            app.ui(done, None)
+            app.ui(finish, None)
         except Exception as ex:
             traceback.print_exc()
-            app.ui(done, str(ex).splitlines()[0][:200])
+            app.ui(finish, str(ex).splitlines()[0][:200])
     threading.Thread(target=work, daemon=True).start()
+    return True
 
 
 class GpuOffer(ctk.CTkToplevel):
@@ -147,7 +162,9 @@ class GpuOffer(ctk.CTkToplevel):
                 self.destroy()
             if isinstance(self.app.screen, Main):
                 self.app.screen.refresh()
-        install_gpu(self.app, self.app.gpu[0], lambda m: self.winfo_exists() and self.msg.configure(text=m), done)
+        if not install_gpu(self.app, self.app.gpu[0], lambda m: self.winfo_exists() and self.msg.configure(text=m), done):
+            self.msg.configure(text="GPU mode is already downloading. You can follow it in Settings.")
+            self.later.configure(state="normal", text="Close", command=self.destroy)
 
 
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -166,7 +183,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cfg.setdefault("opts", dict(DEFAULT_OPTS)); self.cfg.setdefault("speed", 4.0)
         self.events = queue.Queue()  # worker threads hand UI updates to the Tk thread through this
         self.busy = False
-        self.gpu = None  # (pack, card name) once detected; None: no dedicated GPU, or not known yet
+        card = self.cfg.get("gpu_card")
+        self.gpu = tuple(card) if card else None  # (pack, card name); the last one seen until Windows answers
+        self.gpu_missing = False  # GPU mode is on, but the card has gone (Eco mode)
+        self.installing = False
         self.live_gpu = None  # the running GPU engine, closed with the window
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(120, self.poll)
@@ -174,9 +194,16 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         ready = self.cfg.get("cohort") and self.cfg.get("out_root") and E.find_models(E.app_dir(), E.DATA)
         self.show(Main if ready else Welcome)
         if sys.platform == "win32":
-            threading.Thread(target=lambda: self.ui(self.gpu_detected, G.pick_pack(G.detect_gpus())), daemon=True).start()
+            threading.Thread(target=lambda: self.ui(self.gpu_detected, G.detect_gpus()), daemon=True).start()
 
-    def gpu_detected(self, gpu, platform=sys.platform):
+    def gpu_detected(self, names, platform=sys.platform):
+        if names is None:  # Windows didn't answer in time: keep the card we knew
+            return
+        gpu = G.pick_pack(names)
+        self.gpu_missing = bool(gpu is None and self.cfg.get("gpu") and self.cfg.get("gpu_card"))
+        if gpu and self.cfg.get("gpu_card") != list(gpu):
+            self.cfg["gpu_card"] = list(gpu)
+            self.save()
         self.gpu = gpu
         if isinstance(self.screen, Main):
             self.screen.refresh()
@@ -646,7 +673,7 @@ class Main(ctk.CTkFrame):
         eta = E.eta_seconds(total, active_speed(self.app.cfg, self.app.gpu))
         self.pre.configure(text=f"{plural(len(ready), 'recording')}, {fmt_minutes(total)} of audio, about {fmt_minutes(eta)} on this laptop"
                                 + (" with GPU mode." if gpu else "."))
-        warns = [self.gpu_note] if self.gpu_note else []
+        warns = ([self.gpu_note] if self.gpu_note else []) + gpu_notes(self.app)
         if pw := power_warning(S.power_state(), gpu):
             warns.append(pw)
         root = Path(self.app.cfg["out_root"])
@@ -894,6 +921,8 @@ class Settings(ctk.CTkToplevel):
             self.app.cfg["gpu"] = False; self.app.save(); self.show_gpu(); self.main.refresh()
         elif G.installed(pack):
             self.app.cfg["gpu"] = True; self.app.save(); self.show_gpu(); self.main.refresh()
+        elif self.app.installing:
+            self.gpu_switch.deselect(); self.show_gpu("Already downloading. This turns on by itself when it's done.")
         else:
             self.gpu_switch.configure(state="disabled")
             def done(err):
@@ -980,6 +1009,21 @@ def smoke():
 
 def _smoke_gpu():
     """GPU mode UI without a GPU: card detection and installs are faked."""
+    import types
+    started, gate = [], threading.Event()
+    fake = types.SimpleNamespace(installing=False, cfg={}, save=lambda: None, ui=lambda fn, *a: fn(*a))
+    real_install = G.install
+    G.install = lambda pack, status, cancel=None: (started.append(pack), gate.wait(5))
+    try:  # popup and Settings, or Settings twice: one download at a time (no window needed)
+        assert install_gpu(fake, "vulkan", lambda m: None, lambda e: None) is True
+        assert install_gpu(fake, "vulkan", lambda m: None, lambda e: None) is False and fake.installing
+        gate.set()
+        deadline = time.time() + 5
+        while fake.installing and time.time() < deadline:
+            time.sleep(0.02)
+        assert started == ["vulkan"] and not fake.installing and fake.cfg["gpu"] is True
+    finally:
+        G.install = real_install
     rtx = ("vulkan", "NVIDIA GeForce RTX 5070 Laptop GPU")
     assert power_warning("battery", True) == "On battery: GPU mode drains it fast. Plug in the main charger."
     assert power_warning("draining", True) == "This charger can't keep up with GPU mode. Expect slower runs or a draining battery."
@@ -1009,13 +1053,23 @@ def _smoke_gpu():
         app.save = lambda: None
         app.cfg = {**app.cfg, "speed": 3.8}
         app.cfg.pop("gpu_offer_seen", None)
-        app.gpu_detected(rtx, platform="win32")
+        app.gpu_detected([rtx[1]], platform="win32")
         offers = [w for w in app.winfo_children() if isinstance(w, GpuOffer)]
         assert len(offers) == 1
         offers[0].not_now()
         assert app.cfg["gpu_offer_seen"] and not app.cfg.get("gpu")
-        app.gpu_detected(rtx, platform="win32")  # second launch: no popup
+        app.gpu_detected(["Intel(R) UHD Graphics", rtx[1]], platform="win32")  # second launch: no popup
         assert not [w for w in app.winfo_children() if isinstance(w, GpuOffer) and w.winfo_exists()]
+        assert app.cfg["gpu_card"] == list(rtx)
+        app.gpu_detected(None, platform="win32")  # Windows too slow to answer: keep the card we know
+        assert app.gpu == rtx and not app.gpu_missing
+        app.cfg["gpu"] = True
+        app.gpu_detected(["Intel(R) UHD Graphics"], platform="win32")  # card switched off (Eco mode)
+        assert app.gpu is None and app.gpu_missing and "switched off" in " ".join(gpu_notes(app))
+        app.cfg["gpu"] = False
+        app.gpu_detected([rtx[1]], platform="win32")
+        assert not app.gpu_missing and gpu_notes(app) == []
+        app.cfg["gpu"] = False
         if isinstance(app.screen, Main):
             m, real_state = app.screen, S.power_state
             try:  # during a GPU run, a travel charger only falls behind under load: checked every 10 s

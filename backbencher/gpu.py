@@ -1,6 +1,6 @@
 """GPU mode (Windows): whisper.cpp's whisper-server with Vulkan, downloaded only when the user turns it on.
 The CPU VAD cuts the recording at silences into ~2-min requests; the server's own VAD and context do the rest."""
-import io, json, os, shutil, socket, subprocess, sys, time, urllib.error, urllib.request, uuid, wave, zipfile
+import http.client, io, json, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request, uuid, wave, zipfile
 
 from . import engine as E
 
@@ -17,8 +17,10 @@ VAD = {"url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/" + VAD_
        "sha256": "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf", "mb": 1}
 SPAN = 120  # seconds of audio per request: 4-5x CPU speed here, progress and cancel every few seconds
 SPEEDUP = {"vulkan": 3.0}  # GPU speed / CPU speed until this laptop measures its own (RTX 5070: 11.9x vs 3.8x real time)
-INTEGRATED = ("uhd", "iris", "radeon(tm) graphics", "radeon graphics", "microsoft basic", "parsec", "virtual")
+# Dedicated cards only: Ryzen "Radeon 780M Graphics" and Core Ultra "Arc(TM) Graphics" / "Arc 140V" are integrated.
+DEDICATED = [re.compile(p, re.I) for p in (r"nvidia", r"radeon\s*(\(tm\))?\s*(rx|pro)\b", r"arc\s*(\(tm\))?\s*[ab]\d")]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_local = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # our own server: never through a system proxy
 
 
 class GpuFailed(RuntimeError):
@@ -26,23 +28,43 @@ class GpuFailed(RuntimeError):
 
 
 def detect_gpus():
-    """Graphics card names, e.g. ["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 5070 Laptop GPU"]. [] if unknown."""
+    """Graphics card names, e.g. ["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 5070 Laptop GPU"].
+    None when Windows didn't answer (slow just after boot), which is not the same as "no card"."""
     if sys.platform != "win32":
         return []
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
-                             capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW).stdout
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+                           capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
-        return []
-    return [l.strip() for l in out.splitlines() if l.strip()]
+        return None
+    return [l.strip() for l in p.stdout.splitlines() if l.strip()] if p.returncode == 0 else None
 
 
 def pick_pack(names):
-    """(pack, card) for the first dedicated GPU, None when there is only integrated graphics (too little gain)."""
-    for n in names:
-        if not any(k in n.lower() for k in INTEGRATED) and any(k in n.lower() for k in ("nvidia", "radeon", "arc")):
-            return "vulkan", n
-    return None
+    """(pack, card) for a dedicated GPU, NVIDIA first; None when there is only integrated graphics (too little gain)."""
+    found = [n for n in names or [] if any(d.search(n) for d in DEDICATED)]
+    found.sort(key=lambda n: "nvidia" not in n.lower())
+    return ("vulkan", found[0]) if found else None
+
+
+def _die_with_us(proc):
+    """Tie proc to a Windows job that is killed when this process ends, however it ends (crash, Task Manager)."""
+    import ctypes, ctypes.wintypes as w
+    class LIMITS(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", w.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", w.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", w.DWORD), ("SchedulingClass", w.DWORD),
+                    ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    k = ctypes.windll.kernel32
+    k.CreateJobObjectW.restype = w.HANDLE
+    job = k.CreateJobObjectW(None, None)
+    info = LIMITS(LimitFlags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    k.SetInformationJobObject(w.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
+    k.AssignProcessToJobObject(w.HANDLE(job), w.HANDLE(int(proc._handle)))
+    return job  # kept open on purpose: Windows closes it, and kills the server, when the app exits
 
 
 def installed(pack):
@@ -126,12 +148,14 @@ class GpuTranscriber(E.Transcriber):
              "--port", str(port), "-t", str(E.pick_threads(os.cpu_count() or 4, E._perf_cores())),
              "--vad", "-vm", str(ROOT / VAD_NAME)],
             cwd=d, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        if sys.platform == "win32":
+            self.job = _die_with_us(self.proc)
         url = f"http://127.0.0.1:{port}"
         for _ in range(240):  # the server listens once the model is on the GPU; ~2 s here, allow 60 s
             if self.proc.poll() is not None:
                 raise GpuFailed(f"GPU engine stopped while starting (exit {self.proc.returncode})")
             try:
-                urllib.request.urlopen(url, timeout=2).close()
+                _local.open(url, timeout=2).close()
                 return url
             except OSError:
                 time.sleep(0.25)
@@ -143,16 +167,16 @@ class GpuTranscriber(E.Transcriber):
         body, ctype = _multipart({"temperature": "0.0", "response_format": "verbose_json"}, _wav(a[max(0, s):min(len(a), e)]))
         req = urllib.request.Request(self.url + "/inference", data=body, headers={"Content-Type": ctype})
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with _local.open(req, timeout=120) as r:  # a 2-min span takes ~10 s: a hang falls back to CPU in 2 min
                 found = json.loads(r.read()).get("segments", [])
-        except (OSError, ValueError) as ex:  # URLError, HTTPError, timeouts, bad JSON
+            out = []
+            for g in found:
+                t = g.get("text", "").strip()
+                if t.lower() not in ("", "nan", "nan."):
+                    out.append((round(s / E.SR + g["start"], 3), round(s / E.SR + g["end"], 3), E.dedupe_loops(t)))
+            return out
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as ex:  # dead, hung, crashed mid-answer, odd JSON
             raise GpuFailed(f"GPU engine stopped answering: {ex}") from ex
-        out = []
-        for g in found:
-            t = g.get("text", "").strip()
-            if t.lower() not in ("", "nan", "nan."):
-                out.append((round(s / E.SR + g["start"], 3), round(s / E.SR + g["end"], 3), E.dedupe_loops(t)))
-        return out
 
     def run(self, path, progress, cancel=None, on_text=None):
         a = E.load_audio(path)
@@ -187,6 +211,11 @@ def selftest():
     assert pick_pack(["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 5070 Laptop GPU"]) == ("vulkan", "NVIDIA GeForce RTX 5070 Laptop GPU")
     assert pick_pack(["AMD Radeon RX 7600S"])[0] == "vulkan" and pick_pack(["Intel(R) Arc(TM) A770"])[0] == "vulkan"
     assert pick_pack([]) is None
+    for igpu in ("AMD Radeon 780M Graphics", "AMD Radeon(TM) 890M Graphics", "AMD Radeon 610M",
+                 "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU"):  # integrated in Ryzen / Core Ultra chips
+        assert pick_pack([igpu]) is None, igpu
+    assert pick_pack(["Intel(R) Arc(TM) Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"])[1] == "NVIDIA GeForce RTX 4060 Laptop GPU"
+    assert pick_pack(["AMD Radeon Pro W7600"])[0] == "vulkan" and pick_pack(["Intel(R) Arc(TM) B580 Graphics"])[0] == "vulkan"
 
     replies = {}
     class H(http.server.BaseHTTPRequestHandler):
@@ -198,6 +227,10 @@ def selftest():
             n = int(self.headers["Content-Length"]); data = self.rfile.read(n)
             replies["last_post"] = data
             code, body = replies["/inference"]
+            if body == "cut":  # promise 100 bytes, send 5, hang up
+                self.send_response(200); self.send_header("Content-Length", "100"); self.end_headers()
+                self.wfile.write(b'{"seg'); self.close_connection = True
+                return
             self.send_response(code); self.end_headers(); self.wfile.write(body)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -241,6 +274,21 @@ def selftest():
     assert group_spans([(0, 50 * E.SR, []), (60 * E.SR, 130 * E.SR, []), (140 * E.SR, 150 * E.SR, [])]) == \
         [(0, 130 * E.SR), (140 * E.SR, 150 * E.SR)]  # spans close at the first silence past 2 min
     assert group_spans([]) == []
+    real_env, real_opener = os.environ.get("HTTP_PROXY"), urllib.request._opener
+    os.environ["HTTP_PROXY"] = "http://127.0.0.1:1"  # a system proxy must not catch calls to our own server
+    urllib.request._opener = None
+    try:
+        assert tr.span(a, 0, E.SR) == [(0.5, 2.0, "aaj hum pricing"), (3.0, 4.0, "ras")]
+    finally:
+        os.environ.pop("HTTP_PROXY") if real_env is None else os.environ.__setitem__("HTTP_PROXY", real_env)
+        urllib.request._opener = real_opener
+    replies["/inference"] = (200, b'{"segments": [{"text": "no times"}]}')
+    for answer in ((200, b'{"segments": [{"text": "no times"}]}'), (200, "cut")):  # odd JSON, a crash mid-answer
+        replies["/inference"] = answer
+        try:
+            tr.span(a, 0, E.SR); raise AssertionError(f"no GpuFailed for {answer}")
+        except GpuFailed:
+            pass
     replies["/inference"] = (500, b"boom")
     for bad in (tr, GpuTranscriber(E.MODELS, "vulkan", url=base.rsplit(":", 1)[0] + ":1")):  # 500, then nothing listening
         try:
@@ -252,4 +300,11 @@ def selftest():
     tr.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=NO_WINDOW)
     tr.close()
     assert tr.proc.poll() is not None  # no orphan server after close
+    if sys.platform == "win32":  # the app crashing or being ended in Task Manager must take the server with it
+        import ctypes
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=NO_WINDOW)
+        job = _die_with_us(p)
+        ctypes.windll.kernel32.CloseHandle(job)  # what Windows does when our process ends
+        p.wait(10)
+        assert p.returncode is not None
     print("gpu selftest ok")
