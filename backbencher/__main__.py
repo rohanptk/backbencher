@@ -7,6 +7,9 @@ def main(argv=None):
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--transcribe", metavar="FILE")
     ap.add_argument("--out", metavar="DIR")
+    ap.add_argument("--notes", metavar="TRANSCRIPT.txt", help="write detailed notes next to a transcript")
+    ap.add_argument("--model", help="Ollama notes model (default: qwen3:8b)")
+    ap.add_argument("--prompt", metavar="FILE", help="notes prompt (default: the bundled Claude.txt)")
     ap.add_argument("--log-out", metavar="PATH", help="write output here (a windowed build has no console)")
     ap.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -15,9 +18,20 @@ def main(argv=None):
     elif sys.stdout is None:  # windowed build started without --log-out
         sys.stdout = sys.stderr = open(os.devnull, "w")
     if args.selftest:
-        from . import engine, system
+        from . import engine, notes, system
         system.selftest()
         engine.selftest()
+        notes.selftest()
+        return 0
+    if args.notes:
+        from . import engine, notes
+        src = Path(args.notes)
+        mine = engine.DATA / "prompts" / "Claude.txt"  # the user's edited copy beats the bundled one
+        prompt = Path(args.prompt or (mine if mine.exists() else engine.PROMPTS / "Claude.txt")).read_text(encoding="utf-8")
+        t = time.time()
+        text = notes.make_notes(src.read_text(encoding="utf-8"), prompt, args.model, status=lambda m, f: print(f"{f:4.0%}  {m}", flush=True))
+        out = notes.save_notes(src.with_suffix(""), text)
+        print(f"done in {(time.time() - t) / 60:.1f} min, {len(text.split())} words: {out}")
         return 0
     if args.transcribe:
         from . import engine

@@ -18,6 +18,7 @@ Remove-Item st.txt
 $models = uv run python -c "from backbencher import engine as E; print(E.find_models(E.DATA, E.DATA) or '')"
 if ($models) {
     Copy-Item $models dist\Backbencher\models -Recurse -Force
+    Copy-Item MODEL-LICENSES.txt dist\Backbencher\models\
     & "$env:SystemRoot\System32\tar.exe" -a -c -f Backbencher-Windows-offline.zip -C dist Backbencher
     Remove-Item dist\Backbencher\models -Recurse -Force
 } else {

@@ -9,15 +9,15 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from . import engine as E, system as S
+from . import engine as E, notes as N, system as S
 
 THEME = Path(__file__).with_name("theme.json")
 TOK = {k: tuple(v) for k, v in json.loads(THEME.read_text(encoding="utf-8"))["backbencher"].items()}
 LOG = E.DATA / "backbencher.log"
 USER_PROMPTS = E.DATA / "prompts"
-DEFAULT_OPTS = {"srt": True, "txt": True, "prompt_md": True, "prompt_txt": False, "clipboard": True}
+DEFAULT_OPTS = {"srt": True, "txt": True, "prompt_md": True, "prompt_txt": False, "clipboard": True, "notes": False}
 OPT_LABELS = [("srt", "Transcript .srt"), ("txt", "Transcript .txt"), ("prompt_md", "Notes prompt .md"),
-              ("prompt_txt", "Notes prompt .txt"), ("clipboard", "Copy notes prompt when done")]
+              ("prompt_txt", "Notes prompt .txt"), ("clipboard", "Copy notes prompt when done"), ("notes", "Write notes")]
 ON_HIGHLIGHT = "#1F2430"  # dark text on the yellow highlighter in both modes
 
 
@@ -43,6 +43,24 @@ def plural(n, word):
 
 def mru(items, value):
     return [value] + [i for i in items if i != value]
+
+
+def notes_args(cfg):
+    return {"model": cfg.get("ollama_model") or None, "ratio": cfg.get("ollama_ratio", N.OUT_RATIO)}
+
+
+def learn_ratio(cfg, transcript, notes):
+    """Remember how long the notes run per transcript word, so the next progress estimate starts closer."""
+    words = len(transcript.split())
+    if words > 500:
+        cfg["ollama_ratio"] = round(len(notes.split()) / words, 3)
+
+
+def eta_text(frac, started):
+    if frac < 0.03:
+        return ""
+    el = time.time() - started
+    return f"   ~{fmt_minutes(el / frac * (1 - frac))} left"
 
 
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -251,9 +269,7 @@ class Row(ctk.CTkFrame):
 
     def progress(self, frac, started):
         self.bar.set(frac)
-        el = time.time() - started
-        left = el / frac * (1 - frac) if frac > 0.02 else E.eta_seconds(self.duration, self.main.app.cfg["speed"])
-        self.set_status(f"{frac:.0%}   ~{fmt_minutes(left)} left")
+        self.set_status(f"{frac:.0%}" + (eta_text(frac, started) or f"   ~{fmt_minutes(E.eta_seconds(self.duration, self.main.app.cfg['speed']))} left"))
 
     def add_preview(self, text):
         self.lines.append(text if len(text) < 160 else text[:157] + "…")
@@ -276,12 +292,34 @@ class Row(ctk.CTkFrame):
         msg = f"{words:,} words, {unclear:.0%} unclear"
         if unclear > 0.3:
             msg += "\nLots of unclear audio. Sitting closer or asking the professor to use the mic helps."
+        self.summary = msg
         self.set_status(msg, TOK["text"])
         self.action.configure(text="Remove")
+        self.show_actions()
+
+    def show_actions(self):
         for w in self.actions.winfo_children():
             w.destroy()
-        result_actions(self.actions, self.main.app, base, prompt)
+        result_actions(self.actions, self.main.app, self.base, self.prompt)
         self.actions.grid(row=5, column=0, sticky="w", padx=2, pady=(6, 0))
+
+    def set_notes(self, msg, frac=0.0, started=None):
+        self.state = "notes"
+        self.action.configure(text="Cancel")
+        self.bar.grid(row=2, column=0, sticky="ew", padx=6, pady=(4, 2))
+        self.bar.set(frac)
+        eta = eta_text(frac, started) if started else ""
+        self.set_status(f"{self.summary}\n{msg}: {frac:.0%}{eta}\nThe transcript is already saved.", TOK["text"])
+
+    def notes_finished(self, error=None):
+        self.state = "done"
+        self.bar.grid_forget()
+        self.action.configure(text="Remove")
+        if error is None:
+            self.set_status(f"{self.summary}\nNotes saved.", TOK["text"])
+        else:
+            self.set_status(f"{self.summary}\n{error}", TOK["margin"])
+        self.show_actions()
 
     def set_failed(self, error):
         self.state = "failed"
@@ -299,7 +337,7 @@ class Row(ctk.CTkFrame):
         self.action.configure(text="Remove")
 
     def on_action(self):
-        if self.state in ("waiting", "running"):
+        if self.state in ("waiting", "running", "notes"):
             self.cancel.set()
             self.set_status("Cancelling…")
         else:
@@ -333,6 +371,29 @@ def result_actions(parent, app, base, prompt):
     btn.pack(side="left", padx=4)
     if not txt.exists() and prompt is None:
         btn.configure(state="disabled")
+    notes = N.notes_path(base)
+    if notes.exists():
+        ctk.CTkButton(parent, text="Open notes", width=110, height=26, font=font(12), command=lambda: S.open_path(notes)).pack(side="left", padx=4)
+    elif txt.exists():
+        def make():
+            nb.configure(state="disabled", text="Starting…")
+            transcript, prompt_text, kw = txt.read_text(encoding="utf-8"), app.current_prompt_text(), notes_args(app.cfg)
+            def work():
+                try:
+                    t0 = time.time()
+                    def show(m, f):
+                        app.ui(lambda: nb.winfo_exists() and nb.configure(text=f"Notes {f:.0%}{eta_text(f, t0).replace('   ~', ', ')}"))
+                    text = N.make_notes(transcript, prompt_text, status=show, **kw)
+                    out = N.save_notes(base, text)
+                    learn_ratio(app.cfg, transcript, text)
+                    app.ui(app.save)
+                    app.ui(lambda: nb.winfo_exists() and nb.configure(state="normal", text="Open notes", command=lambda: S.open_path(out)))
+                except Exception as ex:
+                    traceback.print_exc()
+                    app.ui(lambda e=str(ex): (nb.winfo_exists() and nb.configure(state="normal", text="Make notes"), messagebox.showerror("Couldn't write notes", e, parent=app)))
+            threading.Thread(target=work, daemon=True).start()  # shortcut: no cancel for this button; closing the app stops it
+        nb = ctk.CTkButton(parent, text="Make notes", width=150, height=26, font=font(12), command=make)
+        nb.pack(side="left", padx=4)
     for label, fn in (("Open transcript", lambda: S.open_path(transcript)), ("Show in folder", lambda: S.open_path(transcript, reveal=True))):
         ctk.CTkButton(parent, text=label, width=120, height=26, font=font(12), fg_color="transparent", border_width=1,
                       text_color=TOK["ink"], hover_color=TOK["rule"], command=fn,
@@ -515,9 +576,10 @@ class Main(ctk.CTkFrame):
         self.go.configure(text="Transcribing…", state="disabled")
         self.opts_open = False
         self.render_opts()
-        threading.Thread(target=self.work, args=(jobs, names, out_dir, opts, prompt_text, course), daemon=True).start()
+        notes = (self.prompt_text(), notes_args(cfg)) if opts.get("notes") else None
+        threading.Thread(target=self.work, args=(jobs, names, out_dir, opts, prompt_text, course, notes), daemon=True).start()
 
-    def work(self, jobs, names, out_dir, opts, prompt_text, course):
+    def work(self, jobs, names, out_dir, opts, prompt_text, course, notes=None):
         ui = self.app.ui
         try:
             models = E.ensure_models(lambda m: ui(lambda: self.pre.configure(text=m)))
@@ -549,6 +611,8 @@ class Main(ctk.CTkFrame):
                     if r.duration > 60:
                         self.app.cfg["speed"] = round(r.duration / wall, 2)
                     ui(self.one_done, r, segs, base, prompt, opts, course, where != out_dir)
+                    if notes:
+                        self.write_notes(r, base, E.build_txt(segs), notes)
                 except E.Cancelled:
                     ui(r.set_cancelled)
                 except Exception as ex:
@@ -556,6 +620,24 @@ class Main(ctk.CTkFrame):
                     ui(r.set_failed, ex)
                 done += r.duration
         ui(self.finished)
+
+    def write_notes(self, r, base, txt, notes):
+        """Worker thread: notes for one finished transcript. Failures never touch the saved transcript."""
+        ui = self.app.ui
+        t0 = time.time()
+        ui(r.set_notes, "Getting the notes model ready", 0.0)
+        try:
+            text = N.make_notes(txt, notes[0], status=lambda m, f: ui(r.set_notes, m, f, t0), cancel=r.cancel, **notes[1])
+            N.save_notes(base, text)
+            learn_ratio(self.app.cfg, txt, text)
+            ui(r.notes_finished)
+            ui(lambda: (self.next_msg.configure(text="Notes saved next to the transcript."),
+                        self.next_bar.pack(fill="x", pady=(10, 0), before=self.opt_toggle)))
+        except E.Cancelled:
+            ui(r.notes_finished, "Notes cancelled.")
+        except Exception as ex:
+            traceback.print_exc()
+            ui(r.notes_finished, f"Couldn't write notes: {str(ex).splitlines()[0][:200]}")
 
     def one_done(self, r, segs, base, prompt, opts, course, moved=False):
         r.set_done(segs, base, prompt)
@@ -610,7 +692,7 @@ class Settings(ctk.CTkToplevel):
         super().__init__(app)
         self.app, self.main = app, main
         self.title("Settings")
-        self.geometry("560x430")
+        self.geometry("560x540")
         self.transient(app)
         cfg = app.cfg
         pad = {"anchor": "w", "padx": 20}
@@ -633,11 +715,24 @@ class Settings(ctk.CTkToplevel):
         if not bundled:
             ctk.CTkButton(self, text="Download again", width=130, command=self.redownload).pack(pady=(4, 0), **pad)
 
+        ctk.CTkLabel(self, text="Notes", font=font(14, "bold")).pack(pady=(14, 2), **pad)
+        ctk.CTkLabel(self, text="Written on this laptop through Ollama. Model name:",
+                     text_color=TOK["muted"], wraplength=500, justify="left").pack(**pad)
+        box = ctk.CTkFrame(self, fg_color="transparent"); box.pack(pady=(6, 0), **pad)
+        self.nmodel = ctk.CTkEntry(box, width=200)
+        self.nmodel.insert(0, cfg.get("ollama_model") or N.DEFAULT_MODEL)
+        self.nmodel.pack(side="left")
+        ctk.CTkButton(box, text="Save", width=60, command=self.save_notes).pack(side="left", padx=8)
+
         ctk.CTkLabel(self, text=f"This laptop transcribes at about {cfg['speed']:.1f}x real time.", text_color=TOK["muted"]).pack(pady=(14, 2), **pad)
         box = ctk.CTkFrame(self, fg_color="transparent"); box.pack(pady=(8, 0), **pad)
         ctk.CTkButton(box, text="Open prompts folder", command=lambda: S.open_path(USER_PROMPTS)).pack(side="left")
         ctk.CTkButton(box, text="Open log", command=lambda: LOG.exists() and S.open_path(LOG)).pack(side="left", padx=8)
         self.after(100, self.lift)
+
+    def save_notes(self):
+        self.app.cfg["ollama_model"] = self.nmodel.get().strip()
+        self.app.save()
 
     def save_cohort(self):
         v = self.cohort.get().strip()

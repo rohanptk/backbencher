@@ -7,7 +7,8 @@ for pkg in ("sherpa_onnx", "tkinterdnd2", "imageio_ffmpeg"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hidden += h
 datas += collect_data_files("customtkinter")
-datas += [("backbencher/prompts", "backbencher/prompts"), ("backbencher/theme.json", "backbencher")]
+datas += [("backbencher/prompts", "backbencher/prompts"), ("backbencher/theme.json", "backbencher"),
+          ("THIRD-PARTY-NOTICES.txt", "."), ("LICENSE", ".")]
 
 a = Analysis(["scripts/launch.py"], pathex=["."], datas=datas, binaries=binaries,
              hiddenimports=hidden + ["backbencher.app", "backbencher.engine", "backbencher.system"])
@@ -16,4 +17,4 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Backbencher", console
 coll = COLLECT(exe, a.binaries, a.datas, name="Backbencher", upx=False)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name="Backbencher.app", bundle_identifier="in.backbencher.app",
-                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "1.2.0"})
+                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "1.3.0"})

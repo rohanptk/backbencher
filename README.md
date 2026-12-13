@@ -32,8 +32,12 @@ Files are saved as `Transcripts/<Cohort>/<Term>/<Course>/<date> <title>`:
 - `.srt`: transcript with timestamps
 - `.txt`: transcript in paragraphs
 - `- notes prompt.md`: your notes prompt with the transcript inside, ready to upload
+- `- notes.md`: finished notes, if **Write notes** is ticked
 
 Parts the model can't make out, such as crosstalk or a far-away voice with no mic, show as `[inaudible]` in the `.srt` and are skipped in the `.txt`.
+
+**Notes without leaving the app (optional):** tick **Write notes** in the Save options, or click **Make notes** on any finished or Recent transcript. The notes follow your chosen notes prompt, including the Open Items to Verify checklist and a Glossary.
+Install [Ollama](https://ollama.com), then run `ollama pull qwen3:8b` once (5 GB). It needs 16 GB of RAM and takes about 15 to 25 minutes for a 90-minute class. Long classes are written in 15-minute parts, then joined, so less gets summarised away. Treat these as a first draft: where the audio is unclear, a small local model can miss or misread things. For the most careful notes, paste the notes prompt into Claude or Gemini instead.
 
 **Your own prompts:** Settings, then **Open prompts folder**, and drop in a `.txt`. If it contains `[PASTE YOUR RAW CLASS TRANSCRIPT HERE]`, the transcript goes there. Otherwise it's added at the end.
 
@@ -46,6 +50,7 @@ Settings, the downloaded model and the log are stored in `%APPDATA%\Backbencher`
 uv run -m backbencher                  # the app
 uv run -m backbencher --selftest       # tests
 uv run -m backbencher --transcribe lecture.m4a --out out/   # headless
+uv run -m backbencher --notes lecture.txt --model qwen3:8b  # notes for a transcript
 powershell scripts/build_windows.ps1   # portable Windows zips
 ```
 Mac builds and both zips come from `.github/workflows/release.yml`. Run it from the Actions tab, or push a `v*` tag.
