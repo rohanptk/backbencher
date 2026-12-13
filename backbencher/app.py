@@ -86,14 +86,15 @@ def size_text(mb):
 
 
 def offer_text(cfg, gpu):
-    cpu = 90 * 60 / cfg["speed"]
+    cpu, mb = 90 * 60 / cfg["speed"], G.download_mb(gpu[0])
     return (f"Your laptop has an {gpu[1]}. GPU mode transcribes a 90-minute class in about "
             f"{fmt_minutes(cpu / G.SPEEDUP[gpu[0]])} instead of {fmt_minutes(cpu)}.\n"
-            f"It's a one-time {size_text(G.download_mb(gpu[0]))} download. Best when plugged into your main charger.")
+            + (f"It's a one-time {size_text(mb)} download." if mb else "It's ready to use, no download needed.")
+            + " Best when plugged into your main charger.")
 
 
 def should_offer(cfg, gpu, platform=sys.platform):
-    return platform == "win32" and gpu is not None and not cfg.get("gpu_offer_seen")
+    return platform == "win32" and gpu is not None and not cfg.get("gpu_offer_seen") and not cfg.get("gpu")
 
 
 def install_gpu(app, pack, status, done):
@@ -991,6 +992,10 @@ def _smoke_gpu():
         assert "NVIDIA GeForce RTX 5070 Laptop GPU" in t and "about 8 min instead of 24 min" in t and "575 MB" in t, t
         assert should_offer({}, rtx, "win32") and not should_offer({"gpu_offer_seen": True}, rtx, "win32")
         assert not should_offer({}, None, "win32") and not should_offer({}, rtx, "darwin")
+        assert not should_offer({"gpu": True}, rtx, "win32")  # already turned on in Settings
+        G.download_mb = lambda pack: 0
+        assert "no download needed" in offer_text({"speed": 3.8}, rtx) and "0 MB" not in offer_text({"speed": 3.8}, rtx)
+        G.download_mb = lambda pack: 575
         app = App()
         app.save = lambda: None
         app.cfg = {**app.cfg, "speed": 3.8}
