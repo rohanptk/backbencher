@@ -685,6 +685,7 @@ class Main(ctk.CTkFrame):
         notes = (self.prompt_text(), notes_args(cfg)) if opts.get("notes") else None
         pack = self.app.gpu[0] if gpu_on(cfg, self.app.gpu) else None
         threading.Thread(target=self.work, args=(jobs, names, out_dir, opts, prompt_text, course, notes, pack), daemon=True).start()
+        self.after(10_000, self.power_tick)
 
     def work(self, jobs, names, out_dir, opts, prompt_text, course, notes=None, pack=None):
         ui = self.app.ui
@@ -743,6 +744,14 @@ class Main(ctk.CTkFrame):
         if self.app.live_gpu:
             self.app.live_gpu.close(); self.app.live_gpu = None
         ui(self.finished)
+
+    def power_tick(self):
+        """During a GPU run, every 10 s: a travel charger keeps up at idle and only falls behind under load."""
+        if not self.app.busy:
+            return
+        if self.app.live_gpu:
+            self.warn.configure(text="  ".join(filter(None, [self.gpu_note, power_warning(S.power_state(), True)])))
+        self.after(10_000, self.power_tick)
 
     def gpu_fell_back(self):
         self.gpu_note = "GPU mode didn't work this time, used CPU."
@@ -1008,6 +1017,22 @@ def _smoke_gpu():
         app.gpu_detected(rtx, platform="win32")  # second launch: no popup
         assert not [w for w in app.winfo_children() if isinstance(w, GpuOffer) and w.winfo_exists()]
         if isinstance(app.screen, Main):
+            m, real_state = app.screen, S.power_state
+            try:  # during a GPU run, a travel charger only falls behind under load: checked every 10 s
+                app.busy, app.live_gpu = True, object()
+                S.power_state = lambda: "draining"
+                m.power_tick()
+                assert "can't keep up" in m.warn.cget("text")
+                S.power_state = lambda: "ac"
+                m.gpu_note = "GPU mode didn't work this time, used CPU."
+                m.power_tick()
+                assert m.warn.cget("text") == m.gpu_note
+                app.live_gpu = None  # CPU run: the 10 s check leaves the line alone
+                S.power_state = lambda: "draining"
+                m.power_tick()
+                assert m.warn.cget("text") == m.gpu_note
+            finally:
+                S.power_state, app.busy, app.live_gpu, m.gpu_note = real_state, False, None, ""
             s = Settings(app, app.screen)
             assert s.gpu_switch is not None
             s.destroy()

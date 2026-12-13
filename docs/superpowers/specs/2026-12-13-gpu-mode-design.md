@@ -54,3 +54,16 @@ real time here. The current Apex model is already the newest Hinglish model, so 
   27,649,286 bytes, sha256 `dff501f89846c62b6f4f1922d7c57d38e06aef39d88148e09d2d10eb824cc05c`.
 - Provisional `SPEEDUP["vulkan"] = 10` (conservative; whisper-cli measured ~13x with fallback off); Phase 2 re-measures
   through the app path and replaces it.
+
+## Power checks (2026-12-14, RTX 5070 Laptop, GPU run of the 10-min clip, battery held at 80% by the charge limit)
+
+| Power source | Idle reading | Under GPU load | GPU speed |
+|---|---|---|---|
+| 280 W main charger | `ac` | `ac` | 19.8x real time |
+| 65-100 W travel charger | `ac` | `draining` after ~26 s (79% to 78%) | 14.6x |
+| Battery | `battery` | `battery`, ~80 W draw (78% to 77% in 45 s) | 13.8x |
+
+- At idle the travel charger looks exactly like the main one, so the pre-run line can't catch it. During a GPU run the app
+  re-reads the power state every 10 s and shows the travel-charger line once the battery starts draining.
+- Windows reported Charging=1 and Discharging=1 together on the travel charger, with a positive Rate; the Discharging flag
+  matched the real drop in charge, so `power_state()` keys on it alone.
