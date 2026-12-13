@@ -2,6 +2,8 @@ name: gpu-pack
 
 # Builds whisper.cpp's server with Vulkan for Windows (ggml-org publishes no Windows Vulkan build).
 # Run by hand once per whisper.cpp update; the app pins the zip's sha256 (backbencher/gpu.py).
+# The build job runs third-party code (whisper.cpp, the Vulkan SDK installer) with a read-only token;
+# only the publish job, which runs no third-party code, can write.
 on:
   workflow_dispatch:
     inputs:
@@ -9,29 +11,34 @@ on:
         description: release tag for the pack
         default: gpu-pack-1
 
-permissions:
-  contents: write
+permissions: {}
 
 env:
-  WHISPER_CPP: v1.9.6
+  WHISPER_CPP_SHA: 96ec4d9823e9d0211944172da35f9f29134af990  # tag v1.9.6
   VULKAN_VERSION: 1.4.357.0  # same SDK llama.cpp's Windows release uses
+  VULKAN_SHA256: 81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d  # from sdk.lunarg.com/sdk/sha
 
 jobs:
-  vulkan-windows:
+  build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
-      - name: Vulkan SDK (LunarG installer, as llama.cpp's release does)
+      - name: Vulkan SDK (LunarG installer, checked against its published sha256)
         shell: pwsh
         run: |
-          curl.exe -fsSL -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          $exe = "$env:RUNNER_TEMP\VulkanSDK-Installer.exe"
+          curl.exe -fsSL -o $exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $env:VULKAN_SHA256) { throw "Vulkan SDK installer hash mismatch" }
+          & $exe --accept-licenses --default-answer --confirm-command install
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
           Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ggml-org/whisper.cpp
-          ref: ${{ env.WHISPER_CPP }}
+          ref: ${{ env.WHISPER_CPP_SHA }}
+          persist-credentials: false
 
       - name: Build whisper-server and whisper-cli
         shell: pwsh
@@ -51,11 +58,29 @@ jobs:
           "sha256: $((Get-FileHash whisper-vulkan-win-x64.zip -Algorithm SHA256).Hash.ToLower())"
           "size:   $((Get-Item whisper-vulkan-win-x64.zip).Length)"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpu-pack
+          path: whisper-vulkan-win-x64.zip
+          retention-days: 5
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpu-pack
+
+      - run: sha256sum whisper-vulkan-win-x64.zip
+
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ inputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "GPU pack (whisper.cpp ${{ env.WHISPER_CPP }}, Vulkan, Windows)"
+          name: "GPU pack (whisper.cpp v1.9.6, Vulkan, Windows)"
           body: Downloaded by Backbencher when GPU mode is turned on. Not an app release.
           prerelease: true
           make_latest: false
